@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 6.11 REQUIRED COMPONENTS Quick QuickControls2 Widgets)
+find_package(Qt6 6.11 REQUIRED COMPONENTS Quick QuickControls2 Sql Widgets)
 
 qt_standard_project_setup(REQUIRES 6.11)
 
@@ -18,6 +18,7 @@ qt_add_executable(StellarFinder
     src/macwindowstylehelper.mm
     src/macsymbolimageprovider.mm
     src/sidebarmodel.cpp
+    src/smartindexmanager.cpp
 )
 
 target_include_directories(StellarFinder PRIVATE src)
@@ -39,12 +40,14 @@ qt_add_qml_module(StellarFinder
         src/macwindowstylehelper.h
         src/macsymbolimageprovider.h
         src/sidebarmodel.h
+        src/smartindexmanager.h
 )
 
 target_link_libraries(StellarFinder
     PRIVATE
         Qt6::Quick
         Qt6::QuickControls2
+        Qt6::Sql
         Qt6::Widgets
 )
 

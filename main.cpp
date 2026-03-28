@@ -12,6 +12,7 @@
 #include "macwindowstylehelper.h"
 #include "macsymbolimageprovider.h"
 #include "sidebarmodel.h"
+#include "smartindexmanager.h"
 
 int main(int argc, char *argv[])
 {
@@ -29,11 +30,13 @@ int main(int argc, char *argv[])
     FileBrowserModel fileBrowser;
     ColumnBrowserModel columnBrowser(&fileBrowser);
     SidebarModel sidebarModel;
+    SmartIndexManager smartIndexManager;
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("fileBrowser", &fileBrowser);
     engine.rootContext()->setContextProperty("columnBrowser", &columnBrowser);
     engine.rootContext()->setContextProperty("sidebarModel", &sidebarModel);
+    engine.rootContext()->setContextProperty("smartIndexManager", &smartIndexManager);
     engine.addImageProvider("fileicons", new FileIconProvider);
     engine.addImageProvider("macsymbols", new MacSymbolImageProvider);
 

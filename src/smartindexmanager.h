@@ -1,0 +1,219 @@
+#pragma once
+
+#include <QFileInfo>
+#include <QFileIconProvider>
+#include <QObject>
+#include <QSqlDatabase>
+#include <QTimer>
+#include <QVariantList>
+
+class SmartIndexManager : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool indexing READ indexing NOTIFY indexingChanged)
+    Q_PROPERTY(bool scanning READ scanning NOTIFY scanningChanged)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
+    Q_PROPERTY(QString currentRootPath READ currentRootPath NOTIFY currentRootPathChanged)
+    Q_PROPERTY(QString homeDirectory READ homeDirectory CONSTANT)
+    Q_PROPERTY(QString fullScanRoot READ fullScanRoot CONSTANT)
+    Q_PROPERTY(QString databasePath READ databasePath CONSTANT)
+    Q_PROPERTY(QString semanticQuery READ semanticQuery WRITE setSemanticQuery NOTIFY semanticQueryChanged)
+    Q_PROPERTY(QString lastIndexedPath READ lastIndexedPath NOTIFY progressChanged)
+    Q_PROPERTY(QString currentScanPath READ currentScanPath NOTIFY scanProgressChanged)
+    Q_PROPERTY(QString lastErrorMessage READ lastErrorMessage NOTIFY lastErrorMessageChanged)
+    Q_PROPERTY(int queuedFileCount READ queuedFileCount NOTIFY progressChanged)
+    Q_PROPERTY(int processedFileCount READ processedFileCount NOTIFY progressChanged)
+    Q_PROPERTY(int scannedDirectoryCount READ scannedDirectoryCount NOTIFY progressChanged)
+    Q_PROPERTY(int scannedFileCount READ scannedFileCount NOTIFY scanProgressChanged)
+    Q_PROPERTY(int discoveredDirectoryCount READ discoveredDirectoryCount NOTIFY scanProgressChanged)
+    Q_PROPERTY(int pendingDirectoryCount READ pendingDirectoryCount NOTIFY scanProgressChanged)
+    Q_PROPERTY(int skippedDirectoryCount READ skippedDirectoryCount NOTIFY scanProgressChanged)
+    Q_PROPERTY(int scanProgressMaximum READ scanProgressMaximum NOTIFY scanProgressChanged)
+    Q_PROPERTY(int scanProgressValue READ scanProgressValue NOTIFY scanProgressChanged)
+    Q_PROPERTY(bool hasScanResults READ hasScanResults NOTIFY scanProgressChanged)
+    Q_PROPERTY(int currentRunIndexedCount READ currentRunIndexedCount NOTIFY progressChanged)
+    Q_PROPERTY(int currentRunExtractedTextCount READ currentRunExtractedTextCount NOTIFY progressChanged)
+    Q_PROPERTY(int indexedFileCount READ indexedFileCount NOTIFY summaryChanged)
+    Q_PROPERTY(int extractedTextFileCount READ extractedTextFileCount NOTIFY summaryChanged)
+    Q_PROPERTY(int duplicateGroupCount READ duplicateGroupCount NOTIFY summaryChanged)
+    Q_PROPERTY(int duplicateFileCount READ duplicateFileCount NOTIFY summaryChanged)
+    Q_PROPERTY(int messyFileCount READ messyFileCount NOTIFY summaryChanged)
+    Q_PROPERTY(qint64 indexedTotalBytes READ indexedTotalBytes NOTIFY summaryChanged)
+    Q_PROPERTY(QVariantList topDirectories READ topDirectories NOTIFY summaryChanged)
+    Q_PROPERTY(QVariantList topFileTypes READ topFileTypes NOTIFY summaryChanged)
+    Q_PROPERTY(QVariantList recentRuns READ recentRuns NOTIFY summaryChanged)
+    Q_PROPERTY(QVariantList semanticResults READ semanticResults NOTIFY semanticResultsChanged)
+    Q_PROPERTY(QString graphFocusPath READ graphFocusPath NOTIFY graphChanged)
+    Q_PROPERTY(QString graphFocusLabel READ graphFocusLabel NOTIFY graphChanged)
+    Q_PROPERTY(QVariantList graphNodes READ graphNodes NOTIFY graphChanged)
+    Q_PROPERTY(QVariantList graphLinks READ graphLinks NOTIFY graphChanged)
+    Q_PROPERTY(QVariantList graphHighlights READ graphHighlights NOTIFY graphChanged)
+    Q_PROPERTY(QVariantList graphRelatedItems READ graphRelatedItems NOTIFY graphChanged)
+
+public:
+    explicit SmartIndexManager(QObject *parent = nullptr);
+    ~SmartIndexManager() override;
+
+    bool indexing() const;
+    bool scanning() const;
+    QString statusText() const;
+    QString currentRootPath() const;
+    QString homeDirectory() const;
+    QString fullScanRoot() const;
+    QString databasePath() const;
+    QString semanticQuery() const;
+    QString lastIndexedPath() const;
+    QString currentScanPath() const;
+    QString lastErrorMessage() const;
+    int queuedFileCount() const;
+    int processedFileCount() const;
+    int scannedDirectoryCount() const;
+    int scannedFileCount() const;
+    int discoveredDirectoryCount() const;
+    int pendingDirectoryCount() const;
+    int skippedDirectoryCount() const;
+    int scanProgressMaximum() const;
+    int scanProgressValue() const;
+    bool hasScanResults() const;
+    int currentRunIndexedCount() const;
+    int currentRunExtractedTextCount() const;
+    int indexedFileCount() const;
+    int extractedTextFileCount() const;
+    int duplicateGroupCount() const;
+    int duplicateFileCount() const;
+    int messyFileCount() const;
+    qint64 indexedTotalBytes() const;
+    QVariantList topDirectories() const;
+    QVariantList topFileTypes() const;
+    QVariantList recentRuns() const;
+    QVariantList semanticResults() const;
+    QString graphFocusPath() const;
+    QString graphFocusLabel() const;
+    QVariantList graphNodes() const;
+    QVariantList graphLinks() const;
+    QVariantList graphHighlights() const;
+    QVariantList graphRelatedItems() const;
+
+    Q_INVOKABLE void startIndexing(const QString &rootPath);
+    Q_INVOKABLE void indexHomeDirectory();
+    Q_INVOKABLE void stopIndexing();
+    Q_INVOKABLE void startScan(const QString &rootPath);
+    Q_INVOKABLE void startFullScan();
+    Q_INVOKABLE void stopScan();
+    Q_INVOKABLE void refreshSummary();
+    Q_INVOKABLE QString formatBytes(qint64 bytes) const;
+    Q_INVOKABLE void searchSemantic(const QString &query);
+    Q_INVOKABLE void refreshRelationGraph(const QString &focusPath = QString());
+
+public slots:
+    void setSemanticQuery(const QString &query);
+
+signals:
+    void indexingChanged();
+    void scanningChanged();
+    void statusTextChanged();
+    void currentRootPathChanged();
+    void progressChanged();
+    void scanProgressChanged();
+    void summaryChanged();
+    void semanticQueryChanged();
+    void semanticResultsChanged();
+    void graphChanged();
+    void lastErrorMessageChanged();
+
+private slots:
+    void processNextBatch();
+    void processNextScanBatch();
+
+private:
+    struct SummarySnapshot {
+        int indexedFileCount = 0;
+        int extractedTextFileCount = 0;
+        int duplicateGroupCount = 0;
+        int duplicateFileCount = 0;
+        int messyFileCount = 0;
+        qint64 indexedTotalBytes = 0;
+        QVariantList topDirectories;
+        QVariantList topFileTypes;
+        QVariantList recentRuns;
+    };
+
+    bool openDatabase();
+    bool initializeSchema();
+    QString normalizeDirectoryPath(const QString &path) const;
+    QString defaultDatabasePath() const;
+    void setIndexing(bool indexing);
+    void setScanning(bool scanning);
+    void setStatusText(const QString &text);
+    void setLastErrorMessage(const QString &message);
+    void finishCurrentRun(const QString &status, const QString &errorMessage = QString());
+    void finishCurrentScan(const QString &statusMessage);
+    QStringList collectFilePaths(const QString &rootPath, int *directoryCount) const;
+    void indexFile(const QString &path);
+    QString detectKind(const QFileInfo &info) const;
+    bool shouldExtractText(const QFileInfo &info) const;
+    QString extractTextContent(const QFileInfo &info, QByteArray *rawData, bool *binaryLike) const;
+    QString computeContentHash(const QFileInfo &info, const QByteArray &preferredData) const;
+    SummarySnapshot loadSummarySnapshot() const;
+    QVariantList loadTopDirectories() const;
+    QVariantList loadTopFileTypes() const;
+    QVariantList loadRecentRuns() const;
+    void applySummarySnapshot(const SummarySnapshot &snapshot);
+    void refreshSummaryData();
+    void restoreLastScanState();
+    QVariantList loadSemanticResults(const QString &query) const;
+    void updateSemanticResults(const QVariantList &results);
+    void updateGraphData(const QString &focusPath,
+                         const QString &focusLabel,
+                         const QVariantList &nodes,
+                         const QVariantList &links,
+                         const QVariantList &highlights,
+                         const QVariantList &relatedItems);
+
+    QFileIconProvider m_iconProvider;
+    QSqlDatabase m_database;
+    QString m_connectionName;
+    QString m_databasePath;
+    QTimer m_batchTimer;
+    QTimer m_scanTimer;
+    QStringList m_pendingFilePaths;
+    QStringList m_pendingDirectoryPaths;
+    QString m_currentRootPath;
+    QString m_statusText;
+    QString m_lastIndexedPath;
+    QString m_currentScanPath;
+    QString m_lastErrorMessage;
+    QString m_runToken;
+    int m_currentRunId = -1;
+    int m_currentScanRunId = -1;
+    int m_nextPendingIndex = 0;
+    int m_nextPendingDirectoryIndex = 0;
+    int m_queuedFileCount = 0;
+    int m_processedFileCount = 0;
+    int m_scannedDirectoryCount = 0;
+    int m_scannedFileCount = 0;
+    int m_discoveredDirectoryCount = 0;
+    int m_pendingDirectoryCount = 0;
+    int m_skippedDirectoryCount = 0;
+    int m_currentRunIndexedCount = 0;
+    int m_currentRunExtractedTextCount = 0;
+    int m_indexedFileCount = 0;
+    int m_extractedTextFileCount = 0;
+    int m_duplicateGroupCount = 0;
+    int m_duplicateFileCount = 0;
+    int m_messyFileCount = 0;
+    qint64 m_indexedTotalBytes = 0;
+    QVariantList m_topDirectories;
+    QVariantList m_topFileTypes;
+    QVariantList m_recentRuns;
+    QString m_semanticQuery;
+    QVariantList m_semanticResults;
+    QString m_graphFocusPath;
+    QString m_graphFocusLabel;
+    QVariantList m_graphNodes;
+    QVariantList m_graphLinks;
+    QVariantList m_graphHighlights;
+    QVariantList m_graphRelatedItems;
+    bool m_indexing = false;
+    bool m_scanning = false;
+};
