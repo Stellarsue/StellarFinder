@@ -50,6 +50,7 @@ public:
     Q_INVOKABLE bool openPath(const QString &path);
     Q_INVOKABLE bool copyTextToClipboard(const QString &text);
     Q_INVOKABLE bool copyPathToClipboard(const QString &path);
+    Q_INVOKABLE QString machineMacAddress() const;
     Q_INVOKABLE bool openTerminalAtPath(const QString &path);
     Q_INVOKABLE bool renameEntry(const QString &path, const QString &newName);
     Q_INVOKABLE bool moveEntryToTrash(const QString &path);

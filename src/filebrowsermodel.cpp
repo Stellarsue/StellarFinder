@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QLocale>
+#include <QNetworkInterface>
 #include <QProcess>
 #include <QUrl>
 
@@ -220,6 +221,44 @@ bool FileBrowserModel::copyPathToClipboard(const QString &path)
     }
 
     return copyTextToClipboard(absolutePath);
+}
+
+QString FileBrowserModel::machineMacAddress() const
+{
+    auto normalizedMac = [](const QString &value) {
+        const QString upper = value.trimmed().toUpper();
+        if (upper.isEmpty() || upper == QStringLiteral("00:00:00:00:00:00")) {
+            return QString();
+        }
+        return upper;
+    };
+
+    const QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &iface : interfaces) {
+        if (!iface.flags().testFlag(QNetworkInterface::IsUp)
+            || !iface.flags().testFlag(QNetworkInterface::IsRunning)
+            || iface.flags().testFlag(QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+
+        const QString mac = normalizedMac(iface.hardwareAddress());
+        if (!mac.isEmpty()) {
+            return mac;
+        }
+    }
+
+    for (const QNetworkInterface &iface : interfaces) {
+        if (iface.flags().testFlag(QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+
+        const QString mac = normalizedMac(iface.hardwareAddress());
+        if (!mac.isEmpty()) {
+            return mac;
+        }
+    }
+
+    return {};
 }
 
 bool FileBrowserModel::openTerminalAtPath(const QString &path)

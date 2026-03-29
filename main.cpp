@@ -3,12 +3,14 @@
 #include <QQuickWindow>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QtGlobal>
 #include <QTimer>
 #include <QtQuickControls2/QQuickStyle>
 
 #include "columnbrowsermodel.h"
 #include "filebrowsermodel.h"
 #include "fileiconprovider.h"
+#include "licensemanager.h"
 #include "macwindowstylehelper.h"
 #include "macsymbolimageprovider.h"
 #include "sidebarmodel.h"
@@ -29,14 +31,23 @@ int main(int argc, char *argv[])
 
     FileBrowserModel fileBrowser;
     ColumnBrowserModel columnBrowser(&fileBrowser);
+    LicenseManager licenseManager;
     SidebarModel sidebarModel;
     SmartIndexManager smartIndexManager;
+    const bool developerModeEnabled =
+#ifdef QT_DEBUG
+        true;
+#else
+        qEnvironmentVariableIntValue("STELLARFINDER_DEVELOPER_MODE") > 0;
+#endif
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("fileBrowser", &fileBrowser);
     engine.rootContext()->setContextProperty("columnBrowser", &columnBrowser);
+    engine.rootContext()->setContextProperty("licenseManager", &licenseManager);
     engine.rootContext()->setContextProperty("sidebarModel", &sidebarModel);
     engine.rootContext()->setContextProperty("smartIndexManager", &smartIndexManager);
+    engine.rootContext()->setContextProperty("developerModeEnabled", developerModeEnabled);
     engine.addImageProvider("fileicons", new FileIconProvider);
     engine.addImageProvider("macsymbols", new MacSymbolImageProvider);
 

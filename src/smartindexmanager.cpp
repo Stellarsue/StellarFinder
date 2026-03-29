@@ -26,6 +26,7 @@ constexpr qint64 kMaxHashFileBytes = 16 * 1024 * 1024;
 constexpr int kBatchSize = 12;
 constexpr int kScanBatchSize = 18;
 constexpr int kSemanticResultLimit = 18;
+constexpr int kFileSearchResultLimit = 200;
 
 QString displayNameForPath(const QString &path)
 {
@@ -156,6 +157,7 @@ SmartIndexManager::SmartIndexManager(QObject *parent)
     if (openDatabase()) {
         refreshSummaryData();
         searchSemantic({});
+        searchFiles({});
         refreshRelationGraph(homeDirectory());
         if (m_scannedDirectoryCount > 0 || m_scannedFileCount > 0) {
             setStatusText(QStringLiteral("最近一次扫描发现 %1 个文件，覆盖 %2 个文件夹。")
@@ -219,6 +221,11 @@ QString SmartIndexManager::databasePath() const
 QString SmartIndexManager::semanticQuery() const
 {
     return m_semanticQuery;
+}
+
+QString SmartIndexManager::fileSearchQuery() const
+{
+    return m_fileSearchQuery;
 }
 
 QString SmartIndexManager::lastIndexedPath() const
@@ -344,6 +351,11 @@ QVariantList SmartIndexManager::recentRuns() const
 QVariantList SmartIndexManager::semanticResults() const
 {
     return m_semanticResults;
+}
+
+QVariantList SmartIndexManager::fileSearchResults() const
+{
+    return m_fileSearchResults;
 }
 
 QString SmartIndexManager::graphFocusPath() const
@@ -480,6 +492,22 @@ void SmartIndexManager::startScan(const QString &rootPath)
     m_currentScanRunId = -1;
     setLastErrorMessage({});
 
+    QSqlQuery clearFiles(m_database);
+    clearFiles.prepare(QStringLiteral("DELETE FROM scanned_files WHERE root_path = ?"));
+    clearFiles.addBindValue(normalizedRootPath);
+    if (!clearFiles.exec()) {
+        setLastErrorMessage(clearFiles.lastError().text());
+    }
+
+    QSqlQuery clearDirectories(m_database);
+    clearDirectories.prepare(QStringLiteral("DELETE FROM scanned_directories WHERE root_path = ?"));
+    clearDirectories.addBindValue(normalizedRootPath);
+    if (!clearDirectories.exec()) {
+        setLastErrorMessage(clearDirectories.lastError().text());
+    }
+
+    updateFileSearchResults(loadFileSearchResults(m_fileSearchQuery));
+
     QSqlQuery insertRun(m_database);
     insertRun.prepare(QStringLiteral(
         "INSERT INTO scan_runs (root_path, started_at_utc, status, discovered_directories) "
@@ -533,6 +561,7 @@ void SmartIndexManager::refreshSummary()
 {
     refreshSummaryData();
     updateSemanticResults(loadSemanticResults(m_semanticQuery));
+    updateFileSearchResults(loadFileSearchResults(m_fileSearchQuery));
     refreshRelationGraph(m_graphFocusPath);
 }
 
@@ -552,6 +581,17 @@ void SmartIndexManager::setSemanticQuery(const QString &query)
     emit semanticQueryChanged();
 }
 
+void SmartIndexManager::setFileSearchQuery(const QString &query)
+{
+    const QString normalized = query.simplified();
+    if (m_fileSearchQuery == normalized) {
+        return;
+    }
+
+    m_fileSearchQuery = normalized;
+    emit fileSearchQueryChanged();
+}
+
 void SmartIndexManager::searchSemantic(const QString &query)
 {
     setSemanticQuery(query);
@@ -561,6 +601,17 @@ void SmartIndexManager::searchSemantic(const QString &query)
     }
 
     updateSemanticResults(loadSemanticResults(m_semanticQuery));
+}
+
+void SmartIndexManager::searchFiles(const QString &query)
+{
+    setFileSearchQuery(query);
+    if (!openDatabase()) {
+        updateFileSearchResults({});
+        return;
+    }
+
+    updateFileSearchResults(loadFileSearchResults(m_fileSearchQuery));
 }
 
 void SmartIndexManager::refreshRelationGraph(const QString &focusPath)
@@ -819,6 +870,8 @@ void SmartIndexManager::processNextScanBatch()
                                                                   | QDir::Name);
         int directoryFileCount = 0;
         int directoryChildCount = 0;
+        const bool databaseReady = openDatabase();
+        const QString scannedAt = normalizedTimestamp(QDateTime::currentDateTimeUtc());
         for (const QFileInfo &entryInfo : entries) {
             if (entryInfo.isDir()) {
                 if (entryInfo.isSymLink() || !entryInfo.isReadable()) {
@@ -832,10 +885,42 @@ void SmartIndexManager::processNextScanBatch()
             } else if (entryInfo.isFile() || entryInfo.isSymLink()) {
                 ++m_scannedFileCount;
                 ++directoryFileCount;
+
+                if (databaseReady) {
+                    QSqlQuery upsertFile(m_database);
+                    upsertFile.prepare(QStringLiteral(
+                        "INSERT INTO scanned_files ("
+                        "path, root_path, directory_path, name, suffix, size_bytes, modified_utc, kind, "
+                        "scan_run_id, scanned_at_utc) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(path) DO UPDATE SET "
+                        "root_path = excluded.root_path, "
+                        "directory_path = excluded.directory_path, "
+                        "name = excluded.name, "
+                        "suffix = excluded.suffix, "
+                        "size_bytes = excluded.size_bytes, "
+                        "modified_utc = excluded.modified_utc, "
+                        "kind = excluded.kind, "
+                        "scan_run_id = excluded.scan_run_id, "
+                        "scanned_at_utc = excluded.scanned_at_utc"));
+                    upsertFile.addBindValue(entryInfo.absoluteFilePath());
+                    upsertFile.addBindValue(m_currentRootPath);
+                    upsertFile.addBindValue(entryInfo.absolutePath());
+                    upsertFile.addBindValue(entryInfo.fileName());
+                    upsertFile.addBindValue(entryInfo.suffix().toLower());
+                    upsertFile.addBindValue(entryInfo.size());
+                    upsertFile.addBindValue(normalizedTimestamp(entryInfo.lastModified()));
+                    upsertFile.addBindValue(detectKind(entryInfo));
+                    upsertFile.addBindValue(m_currentScanRunId);
+                    upsertFile.addBindValue(scannedAt);
+                    if (!upsertFile.exec()) {
+                        setLastErrorMessage(upsertFile.lastError().text());
+                    }
+                }
             }
         }
 
-        if (openDatabase()) {
+        if (databaseReady) {
             const QString relativePath = QDir(m_currentRootPath).relativeFilePath(directoryPath);
             const int depth = relativePath == QStringLiteral(".") ? 0 : relativePath.count(u'/') + 1;
             const QString parentPath = directoryPath == m_currentRootPath
@@ -864,7 +949,7 @@ void SmartIndexManager::processNextScanBatch()
             upsertDirectory.addBindValue(directoryChildCount);
             upsertDirectory.addBindValue(entries.size());
             upsertDirectory.addBindValue(m_currentScanRunId);
-            upsertDirectory.addBindValue(normalizedTimestamp(QDateTime::currentDateTimeUtc()));
+            upsertDirectory.addBindValue(scannedAt);
             if (!upsertDirectory.exec()) {
                 setLastErrorMessage(upsertDirectory.lastError().text());
             }
@@ -1026,6 +1111,35 @@ bool SmartIndexManager::initializeSchema()
                              QStringLiteral(
                                  "CREATE INDEX IF NOT EXISTS idx_scanned_directories_file_count "
                                  "ON scanned_directories(file_count, child_directory_count)"),
+                             &errorMessage)
+        || !executeStatement(query,
+                             QStringLiteral(
+                                 "CREATE TABLE IF NOT EXISTS scanned_files ("
+                                 "path TEXT PRIMARY KEY,"
+                                 "root_path TEXT NOT NULL,"
+                                 "directory_path TEXT NOT NULL,"
+                                 "name TEXT NOT NULL,"
+                                 "suffix TEXT,"
+                                 "size_bytes INTEGER NOT NULL DEFAULT 0,"
+                                 "modified_utc TEXT,"
+                                 "kind TEXT,"
+                                 "scan_run_id INTEGER,"
+                                 "scanned_at_utc TEXT NOT NULL)"),
+                             &errorMessage)
+        || !executeStatement(query,
+                             QStringLiteral(
+                                 "CREATE INDEX IF NOT EXISTS idx_scanned_files_root_path "
+                                 "ON scanned_files(root_path)"),
+                             &errorMessage)
+        || !executeStatement(query,
+                             QStringLiteral(
+                                 "CREATE INDEX IF NOT EXISTS idx_scanned_files_directory_path "
+                                 "ON scanned_files(directory_path)"),
+                             &errorMessage)
+        || !executeStatement(query,
+                             QStringLiteral(
+                                 "CREATE INDEX IF NOT EXISTS idx_scanned_files_name "
+                                 "ON scanned_files(name)"),
                              &errorMessage)) {
         setLastErrorMessage(errorMessage);
         return false;
@@ -1166,6 +1280,7 @@ void SmartIndexManager::finishCurrentScan(const QString &statusMessage)
     emit scanProgressChanged();
     setStatusText(statusMessage);
     refreshSummaryData();
+    updateFileSearchResults(loadFileSearchResults(m_fileSearchQuery));
     m_currentScanRunId = -1;
 }
 
@@ -1720,6 +1835,99 @@ QVariantList SmartIndexManager::loadSemanticResults(const QString &query) const
     return result;
 }
 
+QVariantList SmartIndexManager::loadFileSearchResults(const QString &query) const
+{
+    QVariantList result;
+    if (!m_database.isValid() || !m_database.isOpen()) {
+        return result;
+    }
+
+    const QString normalizedQuery = query.simplified().toLower();
+    QString statement;
+    QVariantList bindValues;
+
+    if (normalizedQuery.isEmpty()) {
+        statement = QStringLiteral(
+            "SELECT path, name, directory_path, suffix, size_bytes, modified_utc, kind, "
+            "root_path, 0 AS score "
+            "FROM scanned_files "
+            "ORDER BY modified_utc DESC, scanned_at_utc DESC, name ASC LIMIT %1")
+                        .arg(kFileSearchResultLimit);
+    } else {
+        const QStringList tokens = tokenizeQuery(normalizedQuery);
+        if (tokens.isEmpty()) {
+            return result;
+        }
+
+        QStringList scoreParts;
+        QStringList whereParts;
+
+        for (const QString &token : tokens) {
+            const QString containsPattern = QStringLiteral("%%1%").arg(token);
+            const QString prefixPattern = QStringLiteral("%1%").arg(token);
+
+            scoreParts << QStringLiteral("CASE WHEN LOWER(name) = ? THEN 280 ELSE 0 END");
+            bindValues.push_back(token);
+            scoreParts << QStringLiteral("CASE WHEN LOWER(name) LIKE ? THEN 160 ELSE 0 END");
+            bindValues.push_back(prefixPattern);
+            scoreParts << QStringLiteral("CASE WHEN LOWER(name) LIKE ? THEN 80 ELSE 0 END");
+            bindValues.push_back(containsPattern);
+
+            whereParts << QStringLiteral("LOWER(name) LIKE ?");
+            bindValues.push_back(containsPattern);
+        }
+
+        statement = QStringLiteral(
+            "SELECT path, name, directory_path, suffix, size_bytes, modified_utc, kind, "
+            "root_path, (%1) AS score "
+            "FROM scanned_files "
+            "WHERE %2 "
+            "ORDER BY score DESC, LENGTH(name) ASC, modified_utc DESC, scanned_at_utc DESC LIMIT %3")
+                          .arg(scoreParts.join(QStringLiteral(" + ")),
+                               whereParts.join(QStringLiteral(" AND ")),
+                               QString::number(kFileSearchResultLimit));
+    }
+
+    QSqlQuery searchQuery(m_database);
+    searchQuery.prepare(statement);
+    for (const QVariant &value : bindValues) {
+        searchQuery.addBindValue(value);
+    }
+
+    if (!searchQuery.exec()) {
+        return result;
+    }
+
+    while (searchQuery.next()) {
+        const QString path = searchQuery.value(0).toString();
+        const QString name = searchQuery.value(1).toString();
+        const QString directoryPath = searchQuery.value(2).toString();
+        const QString suffix = searchQuery.value(3).toString();
+        const qint64 sizeBytes = searchQuery.value(4).toLongLong();
+        const QString modifiedAt = searchQuery.value(5).toString();
+        const QString kind = searchQuery.value(6).toString();
+        const QString rootPath = searchQuery.value(7).toString();
+        const int score = searchQuery.value(8).toInt();
+
+        QVariantMap item;
+        item.insert(QStringLiteral("path"), path);
+        item.insert(QStringLiteral("name"), name);
+        item.insert(QStringLiteral("directoryPath"), directoryPath);
+        item.insert(QStringLiteral("directoryLabel"), displayNameForPath(directoryPath));
+        item.insert(QStringLiteral("suffix"), suffix);
+        item.insert(QStringLiteral("sizeBytes"), sizeBytes);
+        item.insert(QStringLiteral("sizeText"), formatBytes(sizeBytes));
+        item.insert(QStringLiteral("modifiedAt"), modifiedAt);
+        item.insert(QStringLiteral("kind"), kind);
+        item.insert(QStringLiteral("rootPath"), rootPath);
+        item.insert(QStringLiteral("rootLabel"), displayNameForPath(rootPath));
+        item.insert(QStringLiteral("score"), score);
+        result.push_back(item);
+    }
+
+    return result;
+}
+
 void SmartIndexManager::updateSemanticResults(const QVariantList &results)
 {
     if (m_semanticResults == results) {
@@ -1728,6 +1936,16 @@ void SmartIndexManager::updateSemanticResults(const QVariantList &results)
 
     m_semanticResults = results;
     emit semanticResultsChanged();
+}
+
+void SmartIndexManager::updateFileSearchResults(const QVariantList &results)
+{
+    if (m_fileSearchResults == results) {
+        return;
+    }
+
+    m_fileSearchResults = results;
+    emit fileSearchResultsChanged();
 }
 
 void SmartIndexManager::updateGraphData(const QString &focusPath,

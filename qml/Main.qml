@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
+import QtCore
 import StellarFinder
 
 ApplicationWindow {
@@ -12,7 +13,9 @@ ApplicationWindow {
     minimumWidth: 920
     minimumHeight: 580
     visible: true
-    title: window.smartModeActive ? window.smartSelectionTitle() : fileBrowser.currentFolderName
+    title: window.settingsPageActive
+           ? "设置"
+           : (window.smartModeActive ? window.smartSelectionTitle() : fileBrowser.currentFolderName)
     color: "#F0F1F4"
     font.family: ".AppleSystemUIFont"
 
@@ -20,6 +23,8 @@ ApplicationWindow {
     property string viewMode: "list"
     property string sidebarMode: "regular"
     property string smartSidebarSelection: "overviewDashboard"
+    property bool settingsPageActive: false
+    property string settingsSelection: "general"
     property real sidebarWidth: 220
     property int titlebarInset: Qt.platform.os === "osx" ? 82 : 18
     property color accentColor: "#0A84FF"
@@ -39,9 +44,53 @@ ApplicationWindow {
     property bool contextEntryIsDir: false
     property string contextMenuParentPath: ""
     readonly property bool smartModeActive: sidebarMode === "smart"
+    readonly property string localDebugDeveloperMacAddress: "AC:DE:48:00:11:22"
+    property bool localMacDeveloperMode: false
+    readonly property bool developerMode: (typeof developerModeEnabled !== "undefined"
+                                          && developerModeEnabled)
+                                         || localMacDeveloperMode
+    readonly property string licenseApiBaseUrl: "http://43.143.209.246:6004"
+    property bool licenseValidateBusy: false
+    property string licenseValidateStatus: ""
+    property bool licenseValidateSuccess: false
+    property bool licenseApplyBusy: false
+    property string licenseApplyStatus: ""
+    property bool licenseApplySuccess: false
+    property string latestCreatedLicenseKey: ""
+    property bool licenseListBusy: false
+    property string licenseListStatus: ""
+    property bool licenseListSuccess: false
+    property bool licenseDeleteBusy: false
+    property string licenseDeleteStatus: ""
+    property bool licenseDeleteSuccess: false
+
+    Settings {
+        id: appPreferences
+        category: "Preferences"
+        property string startupSidebarMode: "regular"
+        property string defaultViewMode: "list"
+        property real preferredSidebarWidth: 220
+        property bool autoStartSmartScan: true
+        property bool rememberLastMode: true
+        property bool showStatusPath: true
+        property string licenseKey: ""
+        property string licenseMacAddress: ""
+        property string licenseApplicant: ""
+        property string licenseSource: "StellarFinder"
+        property int licenseValidityDays: 365
+        property int licenseListPage: 1
+        property int licenseListPageSize: 20
+        property string licenseListStatus: "all"
+        property string licenseListKeyword: ""
+        property string licenseDeleteKey: ""
+    }
 
     onSidebarModeChanged: {
-        if (smartModeActive && !smartIndexManager.scanning && !smartIndexManager.hasScanResults)
+        if (appPreferences.rememberLastMode)
+            appPreferences.startupSidebarMode = sidebarMode
+
+        if (smartModeActive && appPreferences.autoStartSmartScan
+                && !smartIndexManager.scanning && !smartIndexManager.hasScanResults)
             smartIndexManager.startFullScan()
     }
 
@@ -50,11 +99,49 @@ ApplicationWindow {
             smartIndexManager.refreshRelationGraph(fileBrowser.currentPath)
     }
 
+    onSettingsPageActiveChanged: {
+        if (settingsPageActive)
+            ensureSettingsSelectionVisible()
+    }
+
+    onDeveloperModeChanged: ensureSettingsSelectionVisible()
+
     Connections {
         target: fileBrowser
 
         function onCurrentPathChanged() {
             smartIndexManager.refreshRelationGraph(fileBrowser.currentPath)
+        }
+    }
+
+    Connections {
+        target: licenseManager
+
+        function onStoredLicenseChanged() {
+            if (licenseManager.storedLicenseKey.length > 0)
+                appPreferences.licenseKey = licenseManager.storedLicenseKey
+            if (licenseManager.storedMacAddress.length > 0)
+                appPreferences.licenseMacAddress = licenseManager.storedMacAddress
+        }
+
+        function onValidationFinished(success, message) {
+            window.licenseValidateBusy = false
+            window.licenseValidateSuccess = success
+            window.licenseValidateStatus = message
+            if (success)
+                startupAuthorizationDialog.close()
+        }
+
+        function onStartupCheckFinished(success, message) {
+            window.licenseValidateSuccess = success
+            window.licenseValidateStatus = message
+            if (success)
+                return
+
+            window.settingsPageActive = true
+            window.settingsSelection = "licenseActivate"
+            startupAuthorizationDialog.messageText = message
+            startupAuthorizationDialog.open()
         }
     }
 
@@ -65,6 +152,13 @@ ApplicationWindow {
 
     function popupMenuAt(menu) {
         menu.popup()
+    }
+
+    function beginWindowDrag() {
+        try {
+            window.startSystemMove()
+        } catch (error) {
+        }
     }
 
     function joinedSummary(items, key, limit) {
@@ -93,6 +187,8 @@ ApplicationWindow {
         switch (smartSidebarSelection) {
         case "overviewFiles":
             return "文件总览"
+        case "fileSearch":
+            return "文件检索"
         case "semanticSearch":
             return "语义搜索"
         case "relationGraph":
@@ -106,13 +202,323 @@ ApplicationWindow {
         switch (smartSidebarSelection) {
         case "overviewFiles":
             return "从整理、清理、完整度和缺失项角度审视当前资料范围，帮助你快速决定先处理什么。"
+        case "fileSearch":
+            return "基于本地扫描结果做文件名包含匹配，快速把命中的文件直接列出来。"
         case "semanticSearch":
             return "围绕全盘索引、内容提取、语义理解和自动聚合搭建下一代资料检索入口。"
         case "relationGraph":
             return "把文件、人物、客户、合同、主题和项目串成关系网络，回答“它和什么有关”。"
         default:
-            return "从数量、主题、重要度、混乱度和完整度几个视角，先把资料现状看清楚。"
+            return "在这里统一处理扫描进度和资料规模，后续检索能力都基于扫描结果展开。"
         }
+    }
+
+    function settingsSelectionTitle() {
+        switch (settingsSelection) {
+        case "licenseActivate":
+            return "授权"
+        case "licenseApply":
+            return "申请授权"
+        case "licenseManage":
+            return "管理授权"
+        case "licenseDelete":
+            return "删除授权"
+        case "browse":
+            return "浏览"
+        case "smart":
+            return "智能入库"
+        case "about":
+            return "关于"
+        default:
+            return "常规"
+        }
+    }
+
+    function settingsSelectionSubtitle() {
+        switch (settingsSelection) {
+        case "licenseActivate":
+            return "输入授权码并绑定当前设备，激活应用授权。"
+        case "licenseApply":
+            return "开发模式下为申请人创建新的授权码。"
+        case "licenseManage":
+            return "按状态和关键字查询授权列表，查看授权详情。"
+        case "licenseDelete":
+            return "开发模式下按授权码删除无效授权。"
+        case "browse":
+            return "调整默认视图、侧边栏宽度和常规浏览体验。"
+        case "smart":
+            return "配置智能模式进入方式、扫描行为和数据库相关信息。"
+        case "about":
+            return "查看当前应用版本、技术栈和本地数据位置。"
+        default:
+            return "配置启动模式、界面偏好和常用默认行为。"
+        }
+    }
+
+    function settingsPageComponent() {
+        switch (settingsSelection) {
+        case "browse":
+            return settingsBrowsePage
+        case "smart":
+            return settingsSmartPage
+        case "licenseActivate":
+            return settingsLicenseActivatePage
+        case "licenseApply":
+            return settingsLicenseApplyPage
+        case "licenseManage":
+            return settingsLicenseManagePage
+        case "licenseDelete":
+            return settingsLicenseDeletePage
+        case "about":
+            return settingsAboutPage
+        default:
+            return settingsGeneralPage
+        }
+    }
+
+    function isDeveloperSettingsKey(settingsKey) {
+        return settingsKey === "licenseApply" || settingsKey === "licenseManage"
+               || settingsKey === "licenseDelete"
+    }
+
+    function isSettingsSelectionVisible(settingsKey) {
+        return !isDeveloperSettingsKey(settingsKey) || developerMode
+    }
+
+    function ensureSettingsSelectionVisible() {
+        if (!isSettingsSelectionVisible(settingsSelection))
+            settingsSelection = "licenseActivate"
+    }
+
+    function ensureLicenseMacAddress() {
+        const detected = fileBrowser.machineMacAddress()
+        localMacDeveloperMode = detected === localDebugDeveloperMacAddress
+        if (appPreferences.licenseMacAddress.length === 0 && detected && detected.length > 0)
+            appPreferences.licenseMacAddress = detected
+    }
+
+    function extractLicenseItems(payload) {
+        if (!payload)
+            return []
+        if (Array.isArray(payload))
+            return payload
+        if (Array.isArray(payload.items))
+            return payload.items
+        if (Array.isArray(payload.results))
+            return payload.results
+        if (payload.data) {
+            if (Array.isArray(payload.data))
+                return payload.data
+            if (Array.isArray(payload.data.items))
+                return payload.data.items
+            if (Array.isArray(payload.data.results))
+                return payload.data.results
+        }
+        return []
+    }
+
+    function toBooleanLike(value) {
+        return value === true || value === "true" || value === 1 || value === "1"
+    }
+
+    function responseMessage(payload, fallbackText) {
+        if (!payload)
+            return fallbackText
+        if (payload.message && payload.message.length > 0)
+            return payload.message
+        if (payload.error && payload.error.length > 0)
+            return payload.error
+        if (payload.detail && payload.detail.length > 0)
+            return payload.detail
+        if (payload.status && payload.status.length > 0)
+            return payload.status
+        return fallbackText
+    }
+
+    function licenseRequest(method, path, payload, apiKey, callback) {
+        const xhr = new XMLHttpRequest()
+        const normalizedPath = path.startsWith("/") ? path : ("/" + path)
+        xhr.open(method, licenseApiBaseUrl + normalizedPath)
+        if (method !== "GET")
+            xhr.setRequestHeader("Content-Type", "application/json")
+        if (apiKey && apiKey.trim().length > 0)
+            xhr.setRequestHeader("X-API-Key", apiKey.trim())
+
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return
+
+            let payloadObject = null
+            if (xhr.responseText && xhr.responseText.length > 0) {
+                try {
+                    payloadObject = JSON.parse(xhr.responseText)
+                } catch (error) {
+                    payloadObject = { message: xhr.responseText }
+                }
+            }
+
+            callback(xhr.status, payloadObject)
+        }
+
+        if (payload !== undefined && payload !== null)
+            xhr.send(JSON.stringify(payload))
+        else
+            xhr.send()
+    }
+
+    function requestLicenseValidation() {
+        const licenseKey = appPreferences.licenseKey.trim()
+        const macAddress = appPreferences.licenseMacAddress.trim()
+        if (licenseKey.length === 0) {
+            licenseValidateSuccess = false
+            licenseValidateStatus = "请先输入授权码。"
+            return
+        }
+
+        if (macAddress.length === 0) {
+            licenseValidateSuccess = false
+            licenseValidateStatus = "请先输入设备 MAC 地址。"
+            return
+        }
+
+        licenseValidateBusy = true
+        licenseValidateStatus = "正在验证授权..."
+        licenseManager.validateAndStore(licenseKey, macAddress)
+    }
+
+    function requestLicenseCreation() {
+        if (!developerMode) {
+            licenseApplySuccess = false
+            licenseApplyStatus = "当前不是开发模式，无法创建授权。"
+            return
+        }
+
+        const applicant = appPreferences.licenseApplicant.trim()
+        const source = appPreferences.licenseSource.trim()
+        const validityDays = Math.max(1, parseInt(appPreferences.licenseValidityDays) || 365)
+        appPreferences.licenseValidityDays = validityDays
+
+        if (applicant.length === 0) {
+            licenseApplySuccess = false
+            licenseApplyStatus = "请先输入申请人名称。"
+            return
+        }
+
+        if (source.length === 0) {
+            licenseApplySuccess = false
+            licenseApplyStatus = "请先输入来源。"
+            return
+        }
+
+        licenseApplyBusy = true
+        licenseApplyStatus = "正在创建授权..."
+        latestCreatedLicenseKey = ""
+        licenseRequest("POST", "/v1/licenses", {
+            applicant: applicant,
+            source: source,
+            validity_days: validityDays
+        }, "", function(statusCode, payload) {
+            licenseApplyBusy = false
+            const ok = statusCode >= 200 && statusCode < 300 && payload && toBooleanLike(payload.ok)
+            licenseApplySuccess = ok
+            if (ok) {
+                latestCreatedLicenseKey = payload.license_key || ""
+                if (latestCreatedLicenseKey.length > 0)
+                    appPreferences.licenseDeleteKey = latestCreatedLicenseKey
+                licenseApplyStatus = "创建成功："
+                                   + (latestCreatedLicenseKey.length > 0 ? latestCreatedLicenseKey : "已返回成功状态")
+                return
+            }
+
+            licenseApplyStatus = "创建失败：" + responseMessage(payload, "服务端返回异常。")
+        })
+    }
+
+    function requestLicenseList() {
+        if (!developerMode) {
+            licenseListSuccess = false
+            licenseListStatus = "当前不是开发模式，无法查询授权列表。"
+            return
+        }
+
+        const page = Math.max(1, parseInt(appPreferences.licenseListPage) || 1)
+        const pageSize = Math.max(1, Math.min(200, parseInt(appPreferences.licenseListPageSize) || 20))
+        const statusValue = appPreferences.licenseListStatus.trim().length > 0
+                            ? appPreferences.licenseListStatus.trim() : "all"
+        const keywordValue = appPreferences.licenseListKeyword.trim()
+        appPreferences.licenseListPage = page
+        appPreferences.licenseListPageSize = pageSize
+        appPreferences.licenseListStatus = statusValue
+
+        const query = "?page=" + page
+                      + "&page_size=" + pageSize
+                      + "&status=" + encodeURIComponent(statusValue)
+                      + "&keyword=" + encodeURIComponent(keywordValue)
+
+        licenseListBusy = true
+        licenseListStatus = "正在加载授权列表..."
+        licenseRequest("GET", "/v1/licenses" + query, null, "", function(statusCode, payload) {
+            licenseListBusy = false
+            const ok = statusCode >= 200 && statusCode < 300
+                       && (!payload || payload.ok === undefined || toBooleanLike(payload.ok))
+            if (!ok) {
+                licenseListSuccess = false
+                licenseListStatus = "查询失败：" + responseMessage(payload, "服务端返回异常。")
+                return
+            }
+
+            const items = extractLicenseItems(payload)
+            licenseManageListModel.clear()
+            for (let index = 0; index < items.length; ++index) {
+                const entry = items[index]
+                const key = entry.license_key || entry.licenseKey || ""
+                licenseManageListModel.append({
+                    licenseKey: key,
+                    applicant: entry.applicant || "",
+                    source: entry.source || "",
+                    status: entry.status || "",
+                    macAddress: entry.mac_address || "",
+                    validUntil: entry.valid_until || entry.expire_at || entry.expires_at || "",
+                    createdAt: entry.created_at || ""
+                })
+            }
+
+            licenseListSuccess = true
+            licenseListStatus = "查询完成，共 " + items.length + " 条。"
+        })
+    }
+
+    function requestLicenseDelete(licenseKey, silentRefresh) {
+        if (!developerMode) {
+            licenseDeleteSuccess = false
+            licenseDeleteStatus = "当前不是开发模式，无法删除授权。"
+            return
+        }
+
+        const key = (licenseKey || appPreferences.licenseDeleteKey).trim()
+        if (key.length === 0) {
+            licenseDeleteSuccess = false
+            licenseDeleteStatus = "请先输入要删除的授权码。"
+            return
+        }
+
+        licenseDeleteBusy = true
+        licenseDeleteStatus = "正在删除授权..."
+        licenseRequest("DELETE", "/v1/licenses/" + encodeURIComponent(key), null, "", function(statusCode, payload) {
+            licenseDeleteBusy = false
+            const ok = statusCode >= 200 && statusCode < 300
+            licenseDeleteSuccess = ok
+            if (ok) {
+                licenseDeleteStatus = "删除成功：" + key
+                if (appPreferences.licenseDeleteKey === key)
+                    appPreferences.licenseDeleteKey = ""
+                if (silentRefresh)
+                    requestLicenseList()
+                return
+            }
+
+            licenseDeleteStatus = "删除失败：" + responseMessage(payload, "服务端返回异常。")
+        })
     }
 
     function smartOverviewCards() {
@@ -132,7 +538,7 @@ ApplicationWindow {
             {
                 title: "已发现文件",
                 value: smartIndexManager.scannedFileCount + " 个",
-                detail: "当前阶段先统计文件和文件夹规模，后续再接内容提取"
+                detail: "这些扫描结果会作为后续检索和分析功能的基础数据"
             },
             {
                 title: "当前扫描位置",
@@ -290,13 +696,27 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        ensureLicenseMacAddress()
+        if (licenseManager.storedLicenseKey.length > 0)
+            appPreferences.licenseKey = licenseManager.storedLicenseKey
+        if (licenseManager.storedMacAddress.length > 0)
+            appPreferences.licenseMacAddress = licenseManager.storedMacAddress
+        ensureSettingsSelectionVisible()
+        if (appPreferences.defaultViewMode === "grid" || appPreferences.defaultViewMode === "columns"
+                || appPreferences.defaultViewMode === "gallery")
+            window.viewMode = appPreferences.defaultViewMode
+        window.sidebarWidth = Math.max(200, Math.min(280, appPreferences.preferredSidebarWidth))
+        window.sidebarMode = appPreferences.startupSidebarMode === "smart" ? "smart" : "regular"
         smartIndexManager.refreshRelationGraph(fileBrowser.currentPath)
-        if (smartModeActive && !smartIndexManager.scanning && !smartIndexManager.hasScanResults)
+        if (smartModeActive && appPreferences.autoStartSmartScan
+                && !smartIndexManager.scanning && !smartIndexManager.hasScanResults)
             smartIndexManager.startFullScan()
         const availableWidth = Screen.desktopAvailableWidth || Screen.width
         const availableHeight = Screen.desktopAvailableHeight || Screen.height
         x = Math.max(0, Math.round((availableWidth - width) / 2))
         y = Math.max(24, Math.round((availableHeight - height) / 2))
+        if (!developerMode)
+            licenseManager.performStartupCheck()
     }
 
     header: Rectangle {
@@ -322,8 +742,18 @@ ApplicationWindow {
             color: "#E1E3E8"
         }
 
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.OpenHandCursor
+            onPressed: mouse => {
+                if (mouse.button === Qt.LeftButton)
+                    window.beginWindowDrag()
+            }
+        }
+
         RowLayout {
-            visible: !window.smartModeActive
+            visible: !window.smartModeActive && !window.settingsPageActive
             anchors.fill: parent
             anchors.leftMargin: titlebarInset
             anchors.rightMargin: 18
@@ -404,7 +834,7 @@ ApplicationWindow {
         }
 
         RowLayout {
-            visible: window.smartModeActive
+            visible: window.smartModeActive && !window.settingsPageActive
             anchors.fill: parent
             anchors.leftMargin: titlebarInset
             anchors.rightMargin: 18
@@ -429,25 +859,30 @@ ApplicationWindow {
                 }
             }
 
-            ColumnLayout {
+            Item {
                 Layout.fillWidth: true
-                spacing: 2
+                Layout.preferredHeight: 40
 
-                Label {
-                    text: "智能模式"
-                    font.pixelSize: 18
-                    font.weight: Font.DemiBold
-                    color: window.textPrimary
-                }
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 2
 
-                Label {
-                    text: smartIndexManager.scanning
-                          ? ("全盘扫描中 · " + smartIndexManager.currentScanPath)
-                          : "默认进行全盘扫描骨架统计，后续逐步接入内容解析和语义能力"
-                    font.pixelSize: 12
-                    color: window.textSecondary
-                    elide: Text.ElideMiddle
-                    Layout.fillWidth: true
+                    Label {
+                        text: "智能模式"
+                        font.pixelSize: 18
+                        font.weight: Font.DemiBold
+                        color: window.textPrimary
+                    }
+
+                    Label {
+                        text: smartIndexManager.scanning
+                              ? ("全盘扫描中 · " + smartIndexManager.currentScanPath)
+                              : "默认进行全盘扫描骨架统计，后续逐步接入内容解析和语义能力"
+                        font.pixelSize: 12
+                        color: window.textSecondary
+                        elide: Text.ElideMiddle
+                        Layout.fillWidth: true
+                    }
                 }
             }
 
@@ -467,6 +902,63 @@ ApplicationWindow {
                     font.pixelSize: 12
                     color: smartIndexManager.scanning ? "#177D62" : window.textSecondary
                 }
+            }
+        }
+
+        RowLayout {
+            visible: window.settingsPageActive
+            anchors.fill: parent
+            anchors.leftMargin: titlebarInset
+            anchors.rightMargin: 18
+            anchors.topMargin: 10
+            anchors.bottomMargin: 10
+            spacing: 12
+
+            Rectangle {
+                Layout.preferredWidth: 40
+                Layout.preferredHeight: 40
+                radius: 14
+                color: "#F1F5FB"
+                border.color: "#E0E7F1"
+
+                MacSymbolIcon {
+                    anchors.centerIn: parent
+                    width: 18
+                    height: 18
+                    pointSize: 18
+                    symbolName: "gearshape"
+                    tintColor: "#5D6B80"
+                }
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 40
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 2
+
+                    Label {
+                        text: "设置"
+                        font.pixelSize: 18
+                        font.weight: Font.DemiBold
+                        color: window.textPrimary
+                    }
+
+                    Label {
+                        text: window.settingsSelectionTitle() + " · " + window.settingsSelectionSubtitle()
+                        font.pixelSize: 12
+                        color: window.textSecondary
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+
+            Button {
+                text: "返回"
+                onClicked: window.settingsPageActive = false
             }
         }
     }
@@ -506,9 +998,15 @@ ApplicationWindow {
         }
         ListElement {
             title: "语义搜索"
-            section: "语义搜索"
+            section: "语义检索"
             symbolName: "magnifyingglass"
             smartKey: "semanticSearch"
+        }
+        ListElement {
+            title: "文件检索"
+            section: "语义检索"
+            symbolName: "doc.text.magnifyingglass"
+            smartKey: "fileSearch"
         }
         ListElement {
             title: "文件关系图谱"
@@ -516,6 +1014,71 @@ ApplicationWindow {
             symbolName: "point.3.connected.trianglepath.dotted"
             smartKey: "relationGraph"
         }
+    }
+
+    ListModel {
+        id: settingsSidebarModel
+
+        ListElement {
+            title: "常规"
+            subtitle: "启动与基础行为"
+            symbolName: "slider.horizontal.3"
+            settingsKey: "general"
+            devOnly: false
+        }
+        ListElement {
+            title: "浏览"
+            subtitle: "视图与侧边栏"
+            symbolName: "rectangle.split.3x1"
+            settingsKey: "browse"
+            devOnly: false
+        }
+        ListElement {
+            title: "智能入库"
+            subtitle: "扫描与数据库"
+            symbolName: "externaldrive.badge.plus"
+            settingsKey: "smart"
+            devOnly: false
+        }
+        ListElement {
+            title: "授权"
+            subtitle: "授权激活与设备绑定"
+            symbolName: "checkmark.seal"
+            settingsKey: "licenseActivate"
+            devOnly: false
+        }
+        ListElement {
+            title: "申请授权"
+            subtitle: "创建授权码"
+            symbolName: "plus.rectangle.on.key"
+            settingsKey: "licenseApply"
+            devOnly: true
+        }
+        ListElement {
+            title: "管理授权"
+            subtitle: "查询授权列表"
+            symbolName: "list.clipboard"
+            settingsKey: "licenseManage"
+            devOnly: true
+        }
+        ListElement {
+            title: "删除授权"
+            subtitle: "按授权码删除"
+            symbolName: "trash"
+            settingsKey: "licenseDelete"
+            devOnly: true
+        }
+        ListElement {
+            title: "关于"
+            subtitle: "版本与路径"
+            symbolName: "info.circle"
+            settingsKey: "about"
+            devOnly: false
+        }
+    }
+
+    ListModel {
+        id: licenseManageListModel
     }
 
     RowLayout {
@@ -580,11 +1143,46 @@ ApplicationWindow {
                         anchors.bottomMargin: 10
                         spacing: 8
 
-                        Label {
-                            text: "目录模式"
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                            color: window.textTertiary
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Label {
+                                text: "目录模式"
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                color: window.textTertiary
+                            }
+
+                            Item {
+                                Layout.fillWidth: true
+                            }
+
+                            Rectangle {
+                                Layout.preferredWidth: 24
+                                Layout.preferredHeight: 24
+                                radius: 8
+                                color: window.settingsPageActive ? sidebarSelectedFill : "#F6F8FB"
+                                border.color: window.settingsPageActive ? accentBorder : "#D8DCE4"
+
+                                MacSymbolIcon {
+                                    anchors.centerIn: parent
+                                    width: 13
+                                    height: 13
+                                    pointSize: 13
+                                    symbolName: "gearshape"
+                                    tintColor: window.settingsPageActive ? window.accentColor : "#6D7480"
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        window.settingsPageActive = true
+                                        window.settingsSelection = "general"
+                                    }
+                                }
+                            }
                         }
 
                         Rectangle {
@@ -642,7 +1240,10 @@ ApplicationWindow {
 
                                     MouseArea {
                                         anchors.fill: parent
-                                        onClicked: window.sidebarMode = "regular"
+                                        onClicked: {
+                                            window.settingsPageActive = false
+                                            window.sidebarMode = "regular"
+                                        }
                                     }
                                 }
 
@@ -672,7 +1273,10 @@ ApplicationWindow {
 
                                     MouseArea {
                                         anchors.fill: parent
-                                        onClicked: window.sidebarMode = "smart"
+                                        onClicked: {
+                                            window.settingsPageActive = false
+                                            window.sidebarMode = "smart"
+                                        }
                                     }
                                 }
                             }
@@ -690,7 +1294,9 @@ ApplicationWindow {
 
             Loader {
                 anchors.fill: parent
-                sourceComponent: window.smartModeActive ? smartWorkspaceComponent : regularWorkspaceComponent
+                sourceComponent: window.settingsPageActive
+                                 ? settingsWorkspaceComponent
+                                 : (window.smartModeActive ? smartWorkspaceComponent : regularWorkspaceComponent)
             }
         }
     }
@@ -911,6 +1517,64 @@ ApplicationWindow {
         }
     }
 
+    Dialog {
+        id: startupAuthorizationDialog
+
+        property string messageText: ""
+
+        modal: true
+        width: 420
+        padding: 18
+        title: "鉴权失败"
+        x: Math.round((window.width - width) / 2)
+        y: Math.round((window.height - height) / 2)
+        closePolicy: Popup.CloseOnEscape
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Label {
+                Layout.fillWidth: true
+                text: startupAuthorizationDialog.messageText
+                wrapMode: Text.Wrap
+                color: window.textPrimary
+                font.pixelSize: 13
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: licenseManager.hasStoredLicense
+                      ? ("本地授权码：" + licenseManager.storedLicenseKey)
+                      : "当前设备还没有本地授权记录。"
+                wrapMode: Text.WrapAnywhere
+                color: window.textSecondary
+                font.pixelSize: 12
+            }
+        }
+
+        footer: DialogButtonBox {
+            alignment: Qt.AlignRight
+
+            Button {
+                text: "重试检查"
+                enabled: !licenseManager.busy
+                onClicked: {
+                    startupAuthorizationDialog.close()
+                    licenseManager.performStartupCheck()
+                }
+            }
+
+            Button {
+                text: "前往授权"
+                onClicked: {
+                    window.settingsPageActive = true
+                    window.settingsSelection = "licenseActivate"
+                    startupAuthorizationDialog.close()
+                }
+            }
+        }
+    }
+
     Component {
         id: regularSidebarComponent
 
@@ -1002,7 +1666,10 @@ ApplicationWindow {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: fileBrowser.setCurrentPath(path)
+                    onClicked: {
+                        window.settingsPageActive = false
+                        fileBrowser.setCurrentPath(path)
+                    }
                 }
             }
 
@@ -1082,7 +1749,7 @@ ApplicationWindow {
                         weight: "medium"
                         tintColor: active ? accentColor
                                           : (smartSidebarDelegate.section === "文件关系图谱" ? "#7D68FF"
-                                                                                              : (smartSidebarDelegate.section === "语义搜索" ? "#1E9C78" : "#2B8BFF"))
+                                                                                              : (smartSidebarDelegate.section === "语义检索" ? "#1E9C78" : "#2B8BFF"))
                     }
 
                     Label {
@@ -1100,7 +1767,10 @@ ApplicationWindow {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: window.smartSidebarSelection = smartKey
+                    onClicked: {
+                        window.settingsPageActive = false
+                        window.smartSidebarSelection = smartKey
+                    }
                 }
             }
 
@@ -1198,10 +1868,1916 @@ ApplicationWindow {
 
                         Label {
                             text: fileBrowser.currentPath
+                            visible: appPreferences.showStatusPath
                             font.pixelSize: 11
                             color: textTertiary
                             elide: Text.ElideMiddle
                             Layout.maximumWidth: 420
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Component {
+        id: settingsWorkspaceComponent
+
+        Item {
+            RowLayout {
+                anchors.fill: parent
+                spacing: 0
+
+                Rectangle {
+                    Layout.preferredWidth: 236
+                    Layout.fillHeight: true
+                    color: Qt.rgba(0.958, 0.964, 0.975, 0.96)
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        anchors.topMargin: 18
+                        anchors.bottomMargin: 16
+                        spacing: 12
+
+                        Label {
+                            text: "偏好设置"
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            color: window.textTertiary
+                            leftPadding: 10
+                        }
+
+                        ListView {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            model: settingsSidebarModel
+                            spacing: 4
+
+                            delegate: Item {
+                                id: settingsEntryDelegate
+                                width: ListView.view.width
+                                height: visibleInSidebar ? 46 : 0
+
+                                required property string title
+                                required property string subtitle
+                                required property string symbolName
+                                required property string settingsKey
+                                required property bool devOnly
+
+                                property bool visibleInSidebar: !devOnly || developerMode
+                                property bool active: window.settingsSelection === settingsKey
+                                property bool hovered: settingsEntryMouse.containsMouse
+                                visible: visibleInSidebar
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 10
+                                    color: active ? Qt.rgba(0.09, 0.45, 0.96, 0.12)
+                                                  : (hovered ? Qt.rgba(1.0, 1.0, 1.0, 0.56) : "transparent")
+                                    border.color: active ? Qt.rgba(0.09, 0.45, 0.96, 0.18) : "transparent"
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    spacing: 9
+
+                                    Rectangle {
+                                        Layout.preferredWidth: 28
+                                        Layout.preferredHeight: 28
+                                        radius: 8
+                                        color: active ? "#EAF3FF" : Qt.rgba(1.0, 1.0, 1.0, 0.7)
+                                        border.color: active ? "#D8E8FF" : "#E3E7EE"
+
+                                        MacSymbolIcon {
+                                            anchors.centerIn: parent
+                                            width: 13
+                                            height: 13
+                                            pointSize: 13
+                                            symbolName: settingsEntryDelegate.symbolName
+                                            tintColor: active ? window.accentColor : "#6D7480"
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 1
+
+                                        Label {
+                                            text: title
+                                            font.pixelSize: 12
+                                            font.weight: active ? Font.DemiBold : Font.Medium
+                                            color: active ? "#1758B0" : window.textPrimary
+                                        }
+
+                                        Label {
+                                            text: subtitle
+                                            font.pixelSize: 10
+                                            color: window.textSecondary
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: settingsEntryMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    enabled: visibleInSidebar
+                                    onClicked: window.settingsSelection = settingsKey
+                                }
+                            }
+
+                            ScrollBar.vertical: ScrollBar {
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    color: "#F4F5F8"
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: 1
+                        color: "#E1E4EA"
+                    }
+
+                    ScrollView {
+                        anchors.fill: parent
+                        anchors.leftMargin: 1
+                        clip: true
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                        Loader {
+                            width: parent.width
+                            sourceComponent: window.settingsPageComponent()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Component {
+        id: settingsGeneralPage
+
+        Item {
+            readonly property real contentWidth: Math.min((parent ? parent.width : 920) - 56, 760)
+            implicitHeight: generalSettingsColumn.implicitHeight + 48
+
+            ColumnLayout {
+                id: generalSettingsColumn
+                x: 28
+                y: 26
+                width: contentWidth
+                spacing: 20
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 4
+
+                    Label {
+                        text: "常规"
+                        font.pixelSize: 28
+                        font.weight: Font.DemiBold
+                        color: window.textPrimary
+                    }
+
+                    Label {
+                        text: "配置软件启动后的默认模式和基础行为。"
+                        font.pixelSize: 13
+                        color: window.textSecondary
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    radius: 14
+                    color: "#FFFFFF"
+                    border.color: "#E3E7EE"
+                    implicitHeight: startupSettings.implicitHeight
+
+                    ColumnLayout {
+                        id: startupSettings
+                        anchors.fill: parent
+                        anchors.margins: 0
+                        spacing: 0
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 68
+
+                            ButtonGroup {
+                                id: startupModeGroup
+                            }
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+                                spacing: 18
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Label {
+                                        text: "启动默认模式"
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        color: window.textPrimary
+                                    }
+
+                                    Label {
+                                        text: "下次启动应用时，默认打开这里选择的工作模式。"
+                                        font.pixelSize: 11
+                                        color: window.textSecondary
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.preferredWidth: 246
+                                    Layout.alignment: Qt.AlignVCenter
+                                    spacing: 8
+
+                                    SettingsRadioButton {
+                                        compact: true
+                                        Layout.preferredWidth: 118
+                                        ButtonGroup.group: startupModeGroup
+                                        text: "常规模式"
+                                        accentColor: window.accentColor
+                                        checked: appPreferences.startupSidebarMode !== "smart"
+                                        onToggled: {
+                                            if (checked)
+                                                appPreferences.startupSidebarMode = "regular"
+                                        }
+                                    }
+
+                                    SettingsRadioButton {
+                                        compact: true
+                                        Layout.preferredWidth: 118
+                                        ButtonGroup.group: startupModeGroup
+                                        text: "智能模式"
+                                        accentColor: window.accentColor
+                                        checked: appPreferences.startupSidebarMode === "smart"
+                                        onToggled: {
+                                            if (checked)
+                                                appPreferences.startupSidebarMode = "smart"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: "#ECEFF4"
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 56
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+                                spacing: 18
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Label {
+                                        text: "记住最近一次模式"
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        color: window.textPrimary
+                                    }
+
+                                    Label {
+                                        text: "自动记住上次停留在常规模式还是智能模式。"
+                                        font.pixelSize: 11
+                                        color: window.textSecondary
+                                    }
+                                }
+
+                                SettingsSwitch {
+                                    accentColor: window.accentColor
+                                    checked: appPreferences.rememberLastMode
+                                    onToggled: appPreferences.rememberLastMode = checked
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    radius: 14
+                    color: "#FFFFFF"
+                    border.color: "#E3E7EE"
+                    implicitHeight: behaviorSettings.implicitHeight
+
+                    ColumnLayout {
+                        id: behaviorSettings
+                        anchors.fill: parent
+                        anchors.margins: 0
+                        spacing: 0
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 56
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+                                spacing: 18
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Label {
+                                        text: "在底部状态栏显示完整路径"
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        color: window.textPrimary
+                                    }
+
+                                    Label {
+                                        text: "常规模式底部显示当前目录的完整路径。"
+                                        font.pixelSize: 11
+                                        color: window.textSecondary
+                                    }
+                                }
+
+                                SettingsSwitch {
+                                    accentColor: window.accentColor
+                                    checked: appPreferences.showStatusPath
+                                    onToggled: appPreferences.showStatusPath = checked
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: "#ECEFF4"
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 72
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+                                spacing: 18
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Label {
+                                        text: "恢复默认设置"
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        color: window.textPrimary
+                                    }
+
+                                    Label {
+                                        text: "恢复界面和启动行为的默认值，不会删除扫描数据库。"
+                                        font.pixelSize: 11
+                                        color: window.textSecondary
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+
+                                SettingsButton {
+                                    text: "恢复默认"
+                                    onClicked: {
+                                        appPreferences.startupSidebarMode = "regular"
+                                        appPreferences.defaultViewMode = "list"
+                                        appPreferences.preferredSidebarWidth = 220
+                                        appPreferences.autoStartSmartScan = true
+                                        appPreferences.rememberLastMode = true
+                                        appPreferences.showStatusPath = true
+                                        window.viewMode = "list"
+                                        window.sidebarWidth = 220
+                                        window.ensureSettingsSelectionVisible()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    text: "修改后会立即应用到当前窗口。"
+                    font.pixelSize: 11
+                    color: window.textTertiary
+                }
+            }
+        }
+    }
+
+    Component {
+        id: settingsBrowsePage
+
+        Item {
+            readonly property real contentWidth: Math.min((parent ? parent.width : 920) - 56, 760)
+            implicitHeight: browseSettingsColumn.implicitHeight + 48
+
+            ColumnLayout {
+                id: browseSettingsColumn
+                x: 28
+                y: 26
+                width: contentWidth
+                spacing: 20
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 4
+
+                    Label {
+                        text: "浏览"
+                        font.pixelSize: 28
+                        font.weight: Font.DemiBold
+                        color: window.textPrimary
+                    }
+
+                    Label {
+                        text: "调整文件浏览区的默认视图和侧边栏尺寸。"
+                        font.pixelSize: 13
+                        color: window.textSecondary
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    radius: 14
+                    color: "#FFFFFF"
+                    border.color: "#E3E7EE"
+                    implicitHeight: browseOptions.implicitHeight
+
+                    ColumnLayout {
+                        id: browseOptions
+                        anchors.fill: parent
+                        anchors.margins: 0
+                        spacing: 0
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 68
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+                                spacing: 18
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Label {
+                                        text: "默认视图"
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        color: window.textPrimary
+                                    }
+
+                                    Label {
+                                        text: "设置常规模式启动时优先使用的文件显示方式。"
+                                        font.pixelSize: 11
+                                        color: window.textSecondary
+                                    }
+                                }
+
+                                SettingsComboBox {
+                                    Layout.preferredWidth: 186
+                                    textColor: window.textPrimary
+                                    secondaryTextColor: window.textSecondary
+                                    model: ["列表", "网格", "列视图", "画廊"]
+                                    currentIndex: appPreferences.defaultViewMode === "grid"
+                                                  ? 1
+                                                  : (appPreferences.defaultViewMode === "columns"
+                                                     ? 2
+                                                     : (appPreferences.defaultViewMode === "gallery" ? 3 : 0))
+                                    onActivated: index => {
+                                        const mode = index === 1 ? "grid" : (index === 2 ? "columns" : (index === 3 ? "gallery" : "list"))
+                                        appPreferences.defaultViewMode = mode
+                                        window.viewMode = mode
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: "#ECEFF4"
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 84
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+                                anchors.topMargin: 12
+                                anchors.bottomMargin: 12
+                                spacing: 8
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+
+                                    Label {
+                                        text: "侧边栏宽度"
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        color: window.textPrimary
+                                    }
+
+                                    Item {
+                                        Layout.fillWidth: true
+                                    }
+
+                                    Label {
+                                        text: Math.round(window.sidebarWidth) + " px"
+                                        font.pixelSize: 11
+                                        color: window.textSecondary
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 12
+
+                                    SettingsSlider {
+                                        Layout.fillWidth: true
+                                        accentColor: window.accentColor
+                                        from: 200
+                                        to: 280
+                                        stepSize: 1
+                                        value: window.sidebarWidth
+                                        onMoved: {
+                                            window.sidebarWidth = value
+                                            appPreferences.preferredSidebarWidth = value
+                                        }
+                                    }
+
+                                    SettingsButton {
+                                        text: "默认"
+                                        onClicked: {
+                                            window.sidebarWidth = 220
+                                            appPreferences.preferredSidebarWidth = 220
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    text: "这些设置主要影响常规模式的浏览体验。"
+                    font.pixelSize: 11
+                    color: window.textTertiary
+                }
+            }
+        }
+    }
+
+    Component {
+        id: settingsSmartPage
+
+        Item {
+            readonly property real contentWidth: Math.min((parent ? parent.width : 920) - 56, 760)
+            implicitHeight: smartSettingsColumn.implicitHeight + 48
+
+            ColumnLayout {
+                id: smartSettingsColumn
+                x: 28
+                y: 26
+                width: contentWidth
+                spacing: 20
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 4
+
+                    Label {
+                        text: "智能入库"
+                        font.pixelSize: 28
+                        font.weight: Font.DemiBold
+                        color: window.textPrimary
+                    }
+
+                    Label {
+                        text: "管理智能模式的扫描行为和本地数据库。"
+                        font.pixelSize: 13
+                        color: window.textSecondary
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    radius: 14
+                    color: "#FFFFFF"
+                    border.color: "#E3E7EE"
+                    implicitHeight: smartScanSettings.implicitHeight
+
+                    ColumnLayout {
+                        id: smartScanSettings
+                        anchors.fill: parent
+                        anchors.margins: 0
+                        spacing: 0
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 56
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+                                spacing: 18
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Label {
+                                        text: "进入智能模式时自动开始全盘扫描"
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        color: window.textPrimary
+                                    }
+
+                                    Label {
+                                        text: "首次进入智能模式后自动启动扫描骨架。"
+                                        font.pixelSize: 11
+                                        color: window.textSecondary
+                                    }
+                                }
+
+                                SettingsSwitch {
+                                    accentColor: window.accentColor
+                                    checked: appPreferences.autoStartSmartScan
+                                    onToggled: appPreferences.autoStartSmartScan = checked
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: "#ECEFF4"
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 66
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+                                spacing: 18
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Label {
+                                        text: "默认扫描根目录"
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        color: window.textPrimary
+                                    }
+
+                                    Label {
+                                        text: smartIndexManager.fullScanRoot
+                                        font.pixelSize: 11
+                                        color: window.textSecondary
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: "#ECEFF4"
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 72
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+                                spacing: 18
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Label {
+                                        text: "数据库位置"
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        color: window.textPrimary
+                                    }
+
+                                    Label {
+                                        text: smartIndexManager.databasePath
+                                        font.pixelSize: 11
+                                        color: window.textSecondary
+                                        wrapMode: Text.WrapAnywhere
+                                    }
+                                }
+
+                                SettingsButton {
+                                    text: "复制路径"
+                                    onClicked: fileBrowser.copyTextToClipboard(smartIndexManager.databasePath)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    radius: 14
+                    color: "#FFFFFF"
+                    border.color: "#E3E7EE"
+                    implicitHeight: smartStats.implicitHeight
+
+                    ColumnLayout {
+                        id: smartStats
+                        anchors.fill: parent
+                        anchors.margins: 18
+                        spacing: 8
+
+                        Label {
+                            text: "扫描状态"
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            color: window.textPrimary
+                        }
+
+                        Label {
+                            text: smartIndexManager.scanning ? "当前正在扫描中。" : "当前没有运行中的扫描任务。"
+                            font.pixelSize: 11
+                            color: window.textSecondary
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            radius: 12
+                            color: "#F7F9FC"
+                            border.color: "#E6EAF1"
+                            implicitHeight: scanSummaryColumn.implicitHeight + 24
+
+                            ColumnLayout {
+                                id: scanSummaryColumn
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                anchors.topMargin: 12
+                                anchors.bottomMargin: 12
+                                spacing: 6
+
+                                Label {
+                                    text: "已扫描文件夹：" + smartIndexManager.scannedDirectoryCount
+                                    font.pixelSize: 12
+                                    color: window.textSecondary
+                                }
+
+                                Label {
+                                    text: "已发现文件：" + smartIndexManager.scannedFileCount
+                                    font.pixelSize: 12
+                                    color: window.textSecondary
+                                }
+
+                                Label {
+                                    text: "当前路径：" + (smartIndexManager.currentScanPath.length > 0 ? smartIndexManager.currentScanPath : "等待扫描")
+                                    font.pixelSize: 12
+                                    color: window.textSecondary
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                            }
+                        }
+
+                        Label {
+                            text: "扫描控制集中在智能模式的“资料总览”，文件检索已拆到“语义检索”分组。"
+                            font.pixelSize: 11
+                            color: window.textSecondary
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                Label {
+                    text: "当前阶段先把扫描结果稳定落库，后续语义能力会基于这些扫描结果逐步补齐。"
+                    font.pixelSize: 11
+                    color: window.textTertiary
+                }
+            }
+        }
+    }
+
+    Component {
+        id: settingsLicenseActivatePage
+
+        Item {
+            readonly property real contentWidth: Math.min((parent ? parent.width : 920) - 56, 760)
+            implicitHeight: licenseActivateColumn.implicitHeight + 48
+
+            ColumnLayout {
+                id: licenseActivateColumn
+                x: 28
+                y: 26
+                width: contentWidth
+                spacing: 20
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 4
+
+                    Label {
+                        text: "授权"
+                        font.pixelSize: 28
+                        font.weight: Font.DemiBold
+                        color: window.textPrimary
+                    }
+
+                    Label {
+                        text: licenseManager.authorized
+                              ? "当前设备已完成授权，软件可正常使用。"
+                              : "普通用户从管理员处拿到授权码后，在这里完成设备绑定和授权验证。"
+                        font.pixelSize: 13
+                        color: window.textSecondary
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Rectangle {
+                    visible: licenseManager.authorized
+                    width: parent.width
+                    radius: 14
+                    color: "#FFFFFF"
+                    border.color: "#E3E7EE"
+                    implicitHeight: licenseAuthorizedSummary.implicitHeight + 28
+
+                    ColumnLayout {
+                        id: licenseAuthorizedSummary
+                        anchors.fill: parent
+                        anchors.leftMargin: 18
+                        anchors.rightMargin: 18
+                        anchors.topMargin: 14
+                        anchors.bottomMargin: 14
+                        spacing: 10
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            Rectangle {
+                                Layout.preferredWidth: 34
+                                Layout.preferredHeight: 34
+                                radius: 10
+                                color: "#E8F7ED"
+                                border.color: "#CFE8D7"
+
+                                MacSymbolIcon {
+                                    anchors.centerIn: parent
+                                    width: 16
+                                    height: 16
+                                    pointSize: 16
+                                    symbolName: "checkmark.seal.fill"
+                                    tintColor: "#1E7A37"
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                Label {
+                                    text: "已完成授权"
+                                    font.pixelSize: 16
+                                    font.weight: Font.DemiBold
+                                    color: window.textPrimary
+                                }
+
+                                Label {
+                                    text: licenseManager.statusText.length > 0
+                                          ? licenseManager.statusText
+                                          : "当前设备授权状态正常。"
+                                    font.pixelSize: 11
+                                    color: "#1E7A37"
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                        }
+
+                        Label {
+                            text: "授权码：" + (licenseManager.storedLicenseKey.length > 0
+                                                 ? licenseManager.storedLicenseKey : "-")
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                            wrapMode: Text.WrapAnywhere
+                        }
+
+                        Label {
+                            text: "绑定设备：" + (licenseManager.storedMacAddress.length > 0
+                                                 ? licenseManager.storedMacAddress : "-")
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                            wrapMode: Text.Wrap
+                        }
+
+                        Label {
+                            text: "最近鉴权时间：" + (licenseManager.lastValidatedAt.length > 0
+                                                   ? licenseManager.lastValidatedAt : "-")
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: !licenseManager.authorized
+                    width: parent.width
+                    radius: 14
+                    color: "#FFFFFF"
+                    border.color: "#E3E7EE"
+                    implicitHeight: licenseActivateForm.implicitHeight + 28
+
+                    ColumnLayout {
+                        id: licenseActivateForm
+                        anchors.fill: parent
+                        anchors.leftMargin: 18
+                        anchors.rightMargin: 18
+                        anchors.topMargin: 14
+                        anchors.bottomMargin: 14
+                        spacing: 12
+
+                        Label {
+                            text: "授权码"
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            color: window.textPrimary
+                        }
+
+                        TextField {
+                            id: licenseKeyInput
+                            Layout.fillWidth: true
+                            placeholderText: "SOI-XXXX-XXXX-XXXX"
+                            text: appPreferences.licenseKey
+                            font.pixelSize: 12
+                            selectByMouse: true
+                            onTextEdited: appPreferences.licenseKey = text.trim()
+                            background: Rectangle {
+                                radius: 10
+                                color: "#F7F8FB"
+                                border.color: licenseKeyInput.activeFocus ? "#BCD4FF" : "#D7DCE6"
+                            }
+                        }
+
+                        Label {
+                            text: "设备 MAC 地址"
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            color: window.textPrimary
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            TextField {
+                                id: licenseMacInput
+                                Layout.fillWidth: true
+                                placeholderText: "AA:BB:CC:DD:EE:FF"
+                                text: appPreferences.licenseMacAddress
+                                font.pixelSize: 12
+                                selectByMouse: true
+                                onTextEdited: appPreferences.licenseMacAddress = text.trim().toUpperCase()
+                                background: Rectangle {
+                                    radius: 10
+                                    color: "#F7F8FB"
+                                    border.color: licenseMacInput.activeFocus ? "#BCD4FF" : "#D7DCE6"
+                                }
+                            }
+
+                            SettingsButton {
+                                text: "读取本机 MAC"
+                                onClicked: {
+                                    const mac = fileBrowser.machineMacAddress()
+                                    if (mac.length > 0) {
+                                        window.localMacDeveloperMode = mac === window.localDebugDeveloperMacAddress
+                                        appPreferences.licenseMacAddress = mac
+                                        licenseMacInput.text = mac
+                                        return
+                                    }
+
+                                    window.localMacDeveloperMode = false
+                                    licenseValidateSuccess = false
+                                    licenseValidateStatus = "未能读取到本机 MAC 地址，请手动输入。"
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: window.licenseValidateStatus.length > 0
+                                      ? window.licenseValidateStatus
+                                      : "接口前缀：" + window.licenseApiBaseUrl
+                                font.pixelSize: 11
+                                color: window.licenseValidateStatus.length === 0
+                                       ? window.textTertiary
+                                       : (window.licenseValidateBusy
+                                          ? window.textSecondary
+                                          : (window.licenseValidateSuccess ? "#1E7A37" : "#BA3F36"))
+                                wrapMode: Text.Wrap
+                            }
+
+                            SettingsButton {
+                                text: window.licenseValidateBusy ? "验证中..." : "验证并授权"
+                                prominent: true
+                                accentColor: window.accentColor
+                                enabled: !window.licenseValidateBusy
+                                onClicked: window.requestLicenseValidation()
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    visible: !licenseManager.authorized
+                    text: "首次验证成功后，授权码会与当前设备 MAC 绑定；换机验证会返回 machine_mismatch。"
+                    font.pixelSize: 11
+                    color: window.textTertiary
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    text: "本地授权数据库：" + licenseManager.databasePath
+                    font.pixelSize: 11
+                    color: window.textTertiary
+                    wrapMode: Text.WrapAnywhere
+                }
+            }
+        }
+    }
+
+    Component {
+        id: settingsLicenseApplyPage
+
+        Item {
+            readonly property real contentWidth: Math.min((parent ? parent.width : 920) - 56, 760)
+            implicitHeight: licenseApplyColumn.implicitHeight + 48
+
+            ColumnLayout {
+                id: licenseApplyColumn
+                x: 28
+                y: 26
+                width: contentWidth
+                spacing: 20
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 4
+
+                    Label {
+                        text: "申请授权"
+                        font.pixelSize: 28
+                        font.weight: Font.DemiBold
+                        color: window.textPrimary
+                    }
+
+                    Label {
+                        text: "开发模式下创建授权码，提交申请人、来源和有效期后返回 license_key。"
+                        font.pixelSize: 13
+                        color: window.textSecondary
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    radius: 14
+                    color: "#FFFFFF"
+                    border.color: "#E3E7EE"
+                    implicitHeight: licenseApplyForm.implicitHeight + 28
+
+                    ColumnLayout {
+                        id: licenseApplyForm
+                        anchors.fill: parent
+                        anchors.leftMargin: 18
+                        anchors.rightMargin: 18
+                        anchors.topMargin: 14
+                        anchors.bottomMargin: 14
+                        spacing: 12
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Label {
+                                    text: "申请人"
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                    color: window.textPrimary
+                                }
+
+                                TextField {
+                                    id: applicantInput
+                                    Layout.fillWidth: true
+                                    placeholderText: "例如：张三"
+                                    text: appPreferences.licenseApplicant
+                                    font.pixelSize: 12
+                                    selectByMouse: true
+                                    onTextEdited: appPreferences.licenseApplicant = text.trim()
+                                    background: Rectangle {
+                                        radius: 10
+                                        color: "#F7F8FB"
+                                        border.color: applicantInput.activeFocus ? "#BCD4FF" : "#D7DCE6"
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Label {
+                                    text: "来源"
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                    color: window.textPrimary
+                                }
+
+                                TextField {
+                                    id: sourceInput
+                                    Layout.fillWidth: true
+                                    placeholderText: "例如：文件管理器"
+                                    text: appPreferences.licenseSource
+                                    font.pixelSize: 12
+                                    selectByMouse: true
+                                    onTextEdited: appPreferences.licenseSource = text.trim()
+                                    background: Rectangle {
+                                        radius: 10
+                                        color: "#F7F8FB"
+                                        border.color: sourceInput.activeFocus ? "#BCD4FF" : "#D7DCE6"
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            ColumnLayout {
+                                spacing: 4
+                                Layout.preferredWidth: 160
+
+                                Label {
+                                    text: "有效期（天）"
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                    color: window.textPrimary
+                                }
+
+                                TextField {
+                                    id: validityDaysInput
+                                    Layout.fillWidth: true
+                                    text: String(appPreferences.licenseValidityDays)
+                                    font.pixelSize: 12
+                                    inputMethodHints: Qt.ImhDigitsOnly
+                                    selectByMouse: true
+                                    onEditingFinished: {
+                                        appPreferences.licenseValidityDays = Math.max(1, parseInt(text) || 365)
+                                        text = String(appPreferences.licenseValidityDays)
+                                    }
+                                    background: Rectangle {
+                                        radius: 10
+                                        color: "#F7F8FB"
+                                        border.color: validityDaysInput.activeFocus ? "#BCD4FF" : "#D7DCE6"
+                                    }
+                                }
+                            }
+
+                            Item {
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: window.licenseApplyStatus.length > 0
+                                      ? window.licenseApplyStatus
+                                      : "创建成功后会返回 license_key。"
+                                font.pixelSize: 11
+                                color: window.licenseApplyStatus.length === 0
+                                       ? window.textTertiary
+                                       : (window.licenseApplyBusy
+                                          ? window.textSecondary
+                                          : (window.licenseApplySuccess ? "#1E7A37" : "#BA3F36"))
+                                wrapMode: Text.Wrap
+                            }
+
+                            SettingsButton {
+                                text: window.licenseApplyBusy ? "创建中..." : "创建授权"
+                                prominent: true
+                                accentColor: window.accentColor
+                                enabled: !window.licenseApplyBusy
+                                onClicked: window.requestLicenseCreation()
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            visible: window.latestCreatedLicenseKey.length > 0
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: "最新授权码：" + window.latestCreatedLicenseKey
+                                font.pixelSize: 12
+                                color: window.textPrimary
+                                wrapMode: Text.WrapAnywhere
+                            }
+
+                            SettingsButton {
+                                text: "复制授权码"
+                                onClicked: window.runFileAction(fileBrowser.copyTextToClipboard(window.latestCreatedLicenseKey))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Component {
+        id: settingsLicenseManagePage
+
+        Item {
+            readonly property real contentWidth: Math.min((parent ? parent.width : 920) - 56, 760)
+            implicitHeight: licenseManageColumn.implicitHeight + 48
+
+            ColumnLayout {
+                id: licenseManageColumn
+                x: 28
+                y: 26
+                width: contentWidth
+                spacing: 20
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 4
+
+                    Label {
+                        text: "管理授权"
+                        font.pixelSize: 28
+                        font.weight: Font.DemiBold
+                        color: window.textPrimary
+                    }
+
+                    Label {
+                        text: "开发模式下按页码、状态和关键字查询授权列表。"
+                        font.pixelSize: 13
+                        color: window.textSecondary
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    radius: 14
+                    color: "#FFFFFF"
+                    border.color: "#E3E7EE"
+                    implicitHeight: licenseManageFilters.implicitHeight + 28
+
+                    ColumnLayout {
+                        id: licenseManageFilters
+                        anchors.fill: parent
+                        anchors.leftMargin: 18
+                        anchors.rightMargin: 18
+                        anchors.topMargin: 14
+                        anchors.bottomMargin: 14
+                        spacing: 12
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            ColumnLayout {
+                                Layout.preferredWidth: 96
+                                spacing: 4
+
+                                Label {
+                                    text: "页码"
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                    color: window.textPrimary
+                                }
+
+                                TextField {
+                                    id: managePageInput
+                                    Layout.fillWidth: true
+                                    text: String(appPreferences.licenseListPage)
+                                    font.pixelSize: 12
+                                    inputMethodHints: Qt.ImhDigitsOnly
+                                    selectByMouse: true
+                                    onEditingFinished: {
+                                        appPreferences.licenseListPage = Math.max(1, parseInt(text) || 1)
+                                        text = String(appPreferences.licenseListPage)
+                                    }
+                                    background: Rectangle {
+                                        radius: 10
+                                        color: "#F7F8FB"
+                                        border.color: managePageInput.activeFocus ? "#BCD4FF" : "#D7DCE6"
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.preferredWidth: 120
+                                spacing: 4
+
+                                Label {
+                                    text: "每页数量"
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                    color: window.textPrimary
+                                }
+
+                                TextField {
+                                    id: managePageSizeInput
+                                    Layout.fillWidth: true
+                                    text: String(appPreferences.licenseListPageSize)
+                                    font.pixelSize: 12
+                                    inputMethodHints: Qt.ImhDigitsOnly
+                                    selectByMouse: true
+                                    onEditingFinished: {
+                                        appPreferences.licenseListPageSize = Math.max(1, Math.min(200, parseInt(text) || 20))
+                                        text = String(appPreferences.licenseListPageSize)
+                                    }
+                                    background: Rectangle {
+                                        radius: 10
+                                        color: "#F7F8FB"
+                                        border.color: managePageSizeInput.activeFocus ? "#BCD4FF" : "#D7DCE6"
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Label {
+                                    text: "状态"
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                    color: window.textPrimary
+                                }
+
+                                TextField {
+                                    id: manageStatusInput
+                                    Layout.fillWidth: true
+                                    placeholderText: "all"
+                                    text: appPreferences.licenseListStatus
+                                    font.pixelSize: 12
+                                    selectByMouse: true
+                                    onTextEdited: appPreferences.licenseListStatus = text.trim()
+                                    background: Rectangle {
+                                        radius: 10
+                                        color: "#F7F8FB"
+                                        border.color: manageStatusInput.activeFocus ? "#BCD4FF" : "#D7DCE6"
+                                    }
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+
+                            Label {
+                                text: "关键字"
+                                font.pixelSize: 13
+                                font.weight: Font.Medium
+                                color: window.textPrimary
+                            }
+
+                            TextField {
+                                id: manageKeywordInput
+                                Layout.fillWidth: true
+                                placeholderText: "申请人、来源或授权码"
+                                text: appPreferences.licenseListKeyword
+                                font.pixelSize: 12
+                                selectByMouse: true
+                                onTextEdited: appPreferences.licenseListKeyword = text.trim()
+                                onAccepted: window.requestLicenseList()
+                                background: Rectangle {
+                                    radius: 10
+                                    color: "#F7F8FB"
+                                    border.color: manageKeywordInput.activeFocus ? "#BCD4FF" : "#D7DCE6"
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: window.licenseListStatus.length > 0
+                                      ? window.licenseListStatus
+                                      : "支持 page、page_size、status、keyword 查询参数。"
+                                font.pixelSize: 11
+                                color: window.licenseListStatus.length === 0
+                                       ? window.textTertiary
+                                       : (window.licenseListBusy
+                                          ? window.textSecondary
+                                          : (window.licenseListSuccess ? "#1E7A37" : "#BA3F36"))
+                                wrapMode: Text.Wrap
+                            }
+
+                            SettingsButton {
+                                text: window.licenseListBusy ? "查询中..." : "查询授权"
+                                prominent: true
+                                accentColor: window.accentColor
+                                enabled: !window.licenseListBusy
+                                onClicked: window.requestLicenseList()
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    radius: 14
+                    color: "#FFFFFF"
+                    border.color: "#E3E7EE"
+                    implicitHeight: licenseManageListModel.count > 0 ? Math.min(licenseManageListView.contentHeight + 24, 420) : 132
+
+                    Item {
+                        anchors.fill: parent
+                        anchors.margins: 12
+
+                        Label {
+                            anchors.centerIn: parent
+                            visible: licenseManageListModel.count === 0
+                            text: window.licenseListBusy ? "正在加载授权列表..." : "当前没有可展示的授权记录。"
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                        }
+
+                        ListView {
+                            id: licenseManageListView
+                            anchors.fill: parent
+                            clip: true
+                            spacing: 8
+                            model: licenseManageListModel
+                            visible: licenseManageListModel.count > 0
+
+                            delegate: Rectangle {
+                                required property string licenseKey
+                                required property string applicant
+                                required property string source
+                                required property string status
+                                required property string macAddress
+                                required property string validUntil
+                                required property string createdAt
+
+                                width: licenseManageListView.width
+                                radius: 12
+                                color: "#F8FAFD"
+                                border.color: "#E5EAF2"
+                                implicitHeight: itemColumn.implicitHeight + 20
+
+                                ColumnLayout {
+                                    id: itemColumn
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 14
+                                    anchors.rightMargin: 14
+                                    anchors.topMargin: 10
+                                    anchors.bottomMargin: 10
+                                    spacing: 6
+
+                                    Label {
+                                        text: licenseKey.length > 0 ? licenseKey : "未返回授权码"
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                        color: window.textPrimary
+                                        wrapMode: Text.WrapAnywhere
+                                    }
+
+                                    Label {
+                                        text: "申请人：" + (applicant.length > 0 ? applicant : "-")
+                                              + "  来源：" + (source.length > 0 ? source : "-")
+                                              + "  状态：" + (status.length > 0 ? status : "-")
+                                        font.pixelSize: 11
+                                        color: window.textSecondary
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    Label {
+                                        text: "MAC：" + (macAddress.length > 0 ? macAddress : "未绑定")
+                                              + "  有效期至：" + (validUntil.length > 0 ? validUntil : "-")
+                                              + "  创建时间：" + (createdAt.length > 0 ? createdAt : "-")
+                                        font.pixelSize: 11
+                                        color: window.textSecondary
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        SettingsButton {
+                                            text: "复制授权码"
+                                            enabled: licenseKey.length > 0
+                                            onClicked: window.runFileAction(fileBrowser.copyTextToClipboard(licenseKey))
+                                        }
+
+                                        SettingsButton {
+                                            text: "带到删除页"
+                                            enabled: licenseKey.length > 0
+                                            onClicked: {
+                                                appPreferences.licenseDeleteKey = licenseKey
+                                                window.settingsSelection = "licenseDelete"
+                                            }
+                                        }
+
+                                        Item {
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+                                }
+                            }
+
+                            ScrollBar.vertical: ScrollBar {
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Component {
+        id: settingsLicenseDeletePage
+
+        Item {
+            readonly property real contentWidth: Math.min((parent ? parent.width : 920) - 56, 760)
+            implicitHeight: licenseDeleteColumn.implicitHeight + 48
+
+            ColumnLayout {
+                id: licenseDeleteColumn
+                x: 28
+                y: 26
+                width: contentWidth
+                spacing: 20
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 4
+
+                    Label {
+                        text: "删除授权"
+                        font.pixelSize: 28
+                        font.weight: Font.DemiBold
+                        color: window.textPrimary
+                    }
+
+                    Label {
+                        text: "开发模式下删除指定授权码。"
+                        font.pixelSize: 13
+                        color: window.textSecondary
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    radius: 14
+                    color: "#FFFFFF"
+                    border.color: "#E3E7EE"
+                    implicitHeight: licenseDeleteForm.implicitHeight + 28
+
+                    ColumnLayout {
+                        id: licenseDeleteForm
+                        anchors.fill: parent
+                        anchors.leftMargin: 18
+                        anchors.rightMargin: 18
+                        anchors.topMargin: 14
+                        anchors.bottomMargin: 14
+                        spacing: 12
+
+                        Label {
+                            text: "授权码"
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            color: window.textPrimary
+                        }
+
+                        TextField {
+                            id: deleteLicenseKeyInput
+                            Layout.fillWidth: true
+                            placeholderText: "SOI-XXXX-XXXX-XXXX"
+                            text: appPreferences.licenseDeleteKey
+                            font.pixelSize: 12
+                            selectByMouse: true
+                            onTextEdited: appPreferences.licenseDeleteKey = text.trim()
+                            background: Rectangle {
+                                radius: 10
+                                color: "#F7F8FB"
+                                border.color: deleteLicenseKeyInput.activeFocus ? "#BCD4FF" : "#D7DCE6"
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: window.licenseDeleteStatus.length > 0
+                                      ? window.licenseDeleteStatus
+                                      : "删除后可重新到管理授权页刷新列表确认结果。"
+                                font.pixelSize: 11
+                                color: window.licenseDeleteStatus.length === 0
+                                       ? window.textTertiary
+                                       : (window.licenseDeleteBusy
+                                          ? window.textSecondary
+                                          : (window.licenseDeleteSuccess ? "#1E7A37" : "#BA3F36"))
+                                wrapMode: Text.Wrap
+                            }
+
+                            SettingsButton {
+                                text: window.licenseDeleteBusy ? "删除中..." : "删除授权"
+                                destructive: true
+                                enabled: !window.licenseDeleteBusy
+                                onClicked: window.requestLicenseDelete("", true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Component {
+        id: settingsAboutPage
+
+        Item {
+            readonly property real contentWidth: Math.min((parent ? parent.width : 920) - 56, 760)
+            implicitHeight: aboutSettingsColumn.implicitHeight + 48
+
+            ColumnLayout {
+                id: aboutSettingsColumn
+                x: 28
+                y: 26
+                width: contentWidth
+                spacing: 20
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: 4
+
+                    Label {
+                        text: "关于"
+                        font.pixelSize: 28
+                        font.weight: Font.DemiBold
+                        color: window.textPrimary
+                    }
+
+                    Label {
+                        text: "当前应用信息和本地数据路径。"
+                        font.pixelSize: 13
+                        color: window.textSecondary
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    radius: 14
+                    color: "#FFFFFF"
+                    border.color: "#E3E7EE"
+                    implicitHeight: aboutPanel.implicitHeight
+
+                    ColumnLayout {
+                        id: aboutPanel
+                        anchors.fill: parent
+                        anchors.margins: 0
+                        spacing: 0
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 82
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+                                anchors.topMargin: 14
+                                anchors.bottomMargin: 14
+                                spacing: 4
+
+                                Label {
+                                    text: "StellarFinder"
+                                    font.pixelSize: 17
+                                    font.weight: Font.DemiBold
+                                    color: window.textPrimary
+                                }
+
+                                Label {
+                                    text: "一个基于 Qt Quick / QML 的 macOS 风格文件管理器与智能扫描工作台。"
+                                    font.pixelSize: 11
+                                    color: window.textSecondary
+                                    wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: "#ECEFF4"
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 44
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+
+                                Label {
+                                    text: "平台"
+                                    font.pixelSize: 12
+                                    color: window.textSecondary
+                                }
+
+                                Item {
+                                    Layout.fillWidth: true
+                                }
+
+                                Label {
+                                    text: Qt.platform.os
+                                    font.pixelSize: 12
+                                    color: window.textPrimary
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: "#ECEFF4"
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 44
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+
+                                Label {
+                                    text: "当前模式"
+                                    font.pixelSize: 12
+                                    color: window.textSecondary
+                                }
+
+                                Item {
+                                    Layout.fillWidth: true
+                                }
+
+                                Label {
+                                    text: window.smartModeActive ? "智能" : "常规"
+                                    font.pixelSize: 12
+                                    color: window.textPrimary
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: "#ECEFF4"
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 68
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+                                anchors.topMargin: 12
+                                anchors.bottomMargin: 12
+                                spacing: 4
+
+                                Label {
+                                    text: "本地数据库"
+                                    font.pixelSize: 12
+                                    color: window.textSecondary
+                                }
+
+                                Label {
+                                    text: smartIndexManager.databasePath
+                                    font.pixelSize: 12
+                                    color: window.textPrimary
+                                    wrapMode: Text.WrapAnywhere
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: "#ECEFF4"
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 44
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 18
+
+                                Label {
+                                    text: "扫描根目录"
+                                    font.pixelSize: 12
+                                    color: window.textSecondary
+                                }
+
+                                Item {
+                                    Layout.fillWidth: true
+                                }
+
+                                Label {
+                                    text: smartIndexManager.fullScanRoot
+                                    font.pixelSize: 12
+                                    color: window.textPrimary
+                                }
+                            }
                         }
                     }
                 }
@@ -1257,12 +3833,14 @@ ApplicationWindow {
                                         pointSize: 18
                                         symbolName: window.smartSidebarSelection === "relationGraph"
                                                     ? "point.3.connected.trianglepath.dotted"
-                                                    : (window.smartSidebarSelection === "semanticSearch"
+                                                    : ((window.smartSidebarSelection === "semanticSearch"
+                                                        || window.smartSidebarSelection === "fileSearch")
                                                        ? "magnifyingglass"
                                                        : "sparkles")
                                         tintColor: window.smartSidebarSelection === "relationGraph"
                                                    ? "#715CFF"
-                                                   : (window.smartSidebarSelection === "semanticSearch" ? "#14896A" : window.accentColor)
+                                                   : ((window.smartSidebarSelection === "semanticSearch"
+                                                       || window.smartSidebarSelection === "fileSearch") ? "#14896A" : window.accentColor)
                                     }
                                 }
 
@@ -1326,57 +3904,11 @@ ApplicationWindow {
                                 }
                             }
 
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 10
-
-                                Button {
-                                    text: smartIndexManager.scanning ? "扫描进行中" : "开始全盘扫描"
-                                    enabled: !smartIndexManager.scanning
-                                    onClicked: smartIndexManager.startFullScan()
-                                }
-
-                                Button {
-                                    text: "重新扫描当前目录"
-                                    enabled: !smartIndexManager.scanning
-                                    onClicked: smartIndexManager.startScan(fileBrowser.currentPath)
-                                }
-
-                                Button {
-                                    text: "停止"
-                                    enabled: smartIndexManager.scanning
-                                    visible: smartIndexManager.scanning
-                                    onClicked: smartIndexManager.stopScan()
-                                }
-
-                                Item {
-                                    Layout.fillWidth: true
-                                }
-
-                                Label {
-                                    text: smartIndexManager.statusText
-                                    font.pixelSize: 12
-                                    color: window.textSecondary
-                                    elide: Text.ElideRight
-                                    Layout.maximumWidth: 320
-                                }
-                            }
-
-                            ProgressBar {
-                                Layout.fillWidth: true
-                                from: 0
-                                to: Math.max(1, smartIndexManager.scanProgressMaximum)
-                                value: smartIndexManager.scanProgressValue
-                                visible: smartIndexManager.scanning || smartIndexManager.hasScanResults
-                            }
-
                             Label {
-                                text: "目录进度 " + smartIndexManager.scanProgressValue + " / "
-                                      + smartIndexManager.scanProgressMaximum
-                                      + " · 待处理 " + smartIndexManager.pendingDirectoryCount + " 个目录"
+                                text: smartIndexManager.statusText
                                 font.pixelSize: 12
                                 color: window.textSecondary
-                                visible: smartIndexManager.scanning || smartIndexManager.hasScanResults
+                                wrapMode: Text.Wrap
                             }
 
                             Label {
@@ -1393,11 +3925,13 @@ ApplicationWindow {
                         width: parent.width
                         sourceComponent: window.smartSidebarSelection === "overviewFiles"
                                          ? smartFileOverviewPage
+                                         : (window.smartSidebarSelection === "fileSearch"
+                                            ? smartFileSearchPage
                                          : (window.smartSidebarSelection === "semanticSearch"
                                             ? smartSemanticSearchPage
                                             : (window.smartSidebarSelection === "relationGraph"
                                                ? smartRelationGraphPage
-                                               : smartOverviewDashboardPage))
+                                               : smartOverviewDashboardPage)))
                     }
                 }
 
@@ -1463,6 +3997,129 @@ ApplicationWindow {
                                     wrapMode: Text.Wrap
                                 }
                             }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    radius: 20
+                    color: Qt.rgba(1.0, 1.0, 1.0, 0.88)
+                    border.color: "#E6EAF1"
+                    implicitHeight: scanWorkbenchColumn.implicitHeight + 32
+
+                    ColumnLayout {
+                        id: scanWorkbenchColumn
+                        anchors.fill: parent
+                        anchors.margins: 18
+                        spacing: 14
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+
+                            Label {
+                                text: "扫描工作台"
+                                font.pixelSize: 16
+                                font.weight: Font.DemiBold
+                                color: window.textPrimary
+                            }
+
+                            Item {
+                                Layout.fillWidth: true
+                            }
+
+                            Rectangle {
+                                radius: 8
+                                color: smartIndexManager.scanning ? "#EAF7F2" : "#F4F6FB"
+                                border.color: smartIndexManager.scanning ? "#D4EBDD" : "#E2E6EE"
+                                Layout.preferredHeight: 28
+                                Layout.preferredWidth: scanStateLabel.implicitWidth + 20
+
+                                Label {
+                                    id: scanStateLabel
+                                    anchors.centerIn: parent
+                                    text: smartIndexManager.scanning ? "扫描进行中" : "等待扫描"
+                                    font.pixelSize: 12
+                                    color: smartIndexManager.scanning ? "#177D62" : window.textSecondary
+                                }
+                            }
+                        }
+
+                        Label {
+                            text: "全盘扫描控制只保留在资料总览页面，文件检索也直接基于这里落下来的扫描结果。"
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                            wrapMode: Text.Wrap
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            Button {
+                                text: smartIndexManager.scanning ? "扫描进行中" : "开始全盘扫描"
+                                enabled: !smartIndexManager.scanning
+                                onClicked: smartIndexManager.startFullScan()
+                            }
+
+                            Button {
+                                text: "扫描当前目录"
+                                enabled: !smartIndexManager.scanning
+                                onClicked: smartIndexManager.startScan(fileBrowser.currentPath)
+                            }
+
+                            Button {
+                                text: "停止"
+                                enabled: smartIndexManager.scanning
+                                visible: smartIndexManager.scanning
+                                onClicked: smartIndexManager.stopScan()
+                            }
+
+                            Button {
+                                text: "刷新摘要"
+                                onClicked: smartIndexManager.refreshSummary()
+                            }
+
+                            Item {
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        ProgressBar {
+                            Layout.fillWidth: true
+                            from: 0
+                            to: Math.max(1, smartIndexManager.scanProgressMaximum)
+                            value: smartIndexManager.scanProgressValue
+                            visible: smartIndexManager.scanning || smartIndexManager.hasScanResults
+                        }
+
+                        Label {
+                            text: smartIndexManager.hasScanResults
+                                  ? ("目录进度 " + smartIndexManager.scanProgressValue + " / "
+                                     + smartIndexManager.scanProgressMaximum + " · 待处理 "
+                                     + smartIndexManager.pendingDirectoryCount + " 个目录")
+                                  : "还没有扫描记录。首次扫描后，文件检索会从本地数据库直接读取。"
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                            wrapMode: Text.Wrap
+                        }
+
+                        Label {
+                            text: "当前扫描位置：" + (smartIndexManager.currentScanPath.length > 0
+                                                   ? smartIndexManager.currentScanPath
+                                                   : smartIndexManager.fullScanRoot)
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                            wrapMode: Text.WrapAnywhere
+                        }
+
+                        Label {
+                            visible: smartIndexManager.lastErrorMessage.length > 0
+                            text: smartIndexManager.lastErrorMessage
+                            font.pixelSize: 12
+                            color: "#BA3F36"
+                            wrapMode: Text.Wrap
                         }
                     }
                 }
@@ -1866,6 +4523,240 @@ ApplicationWindow {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Component {
+        id: smartFileSearchPage
+
+        Item {
+            implicitHeight: fileSearchLayout.implicitHeight
+
+            ColumnLayout {
+                id: fileSearchLayout
+                width: parent.width
+                spacing: 18
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    radius: 20
+                    color: Qt.rgba(1.0, 1.0, 1.0, 0.88)
+                    border.color: "#E6EAF1"
+                    implicitHeight: fileSearchColumn.implicitHeight + 32
+
+                    ColumnLayout {
+                        id: fileSearchColumn
+                        anchors.fill: parent
+                        anchors.margins: 18
+                        spacing: 14
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+
+                            Label {
+                                text: "文件检索"
+                                font.pixelSize: 16
+                                font.weight: Font.DemiBold
+                                color: window.textPrimary
+                            }
+
+                            Item {
+                                Layout.fillWidth: true
+                            }
+
+                            Label {
+                                text: smartIndexManager.fileSearchQuery.length > 0
+                                      ? ("已命中 " + smartIndexManager.fileSearchResults.length + " 条")
+                                      : ("默认展示 " + smartIndexManager.fileSearchResults.length
+                                         + " 条记录 · 扫描库约 " + smartIndexManager.scannedFileCount + " 个文件")
+                                font.pixelSize: 12
+                                color: window.textSecondary
+                            }
+                        }
+
+                        Label {
+                            text: "像 Everything 一样按文件名包含关系做检索；该页面只消费扫描结果，不负责触发扫描。"
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                            wrapMode: Text.Wrap
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            radius: 13
+                            color: "#F7FAFE"
+                            border.color: "#DDE8F8"
+                            implicitHeight: fileSearchRow.implicitHeight + 18
+
+                            RowLayout {
+                                id: fileSearchRow
+                                anchors.fill: parent
+                                anchors.leftMargin: 14
+                                anchors.rightMargin: 14
+                                spacing: 10
+
+                                MacSymbolIcon {
+                                    width: 16
+                                    height: 16
+                                    pointSize: 16
+                                    symbolName: "magnifyingglass"
+                                    tintColor: "#158A6B"
+                                }
+
+                                TextField {
+                                    id: fileSearchField
+                                    Layout.fillWidth: true
+                                    placeholderText: "输入文件名片段，例如：合同、报价、2025"
+                                    text: smartIndexManager.fileSearchQuery
+                                    onTextChanged: smartIndexManager.searchFiles(text)
+                                    onAccepted: smartIndexManager.searchFiles(text)
+                                }
+
+                                Button {
+                                    text: "清空"
+                                    enabled: fileSearchField.text.length > 0
+                                    onClicked: {
+                                        fileSearchField.clear()
+                                        smartIndexManager.searchFiles("")
+                                    }
+                                }
+                            }
+                        }
+
+                        Label {
+                            visible: !smartIndexManager.hasScanResults
+                            text: "先到“资料总览”完成一次扫描，文件检索才能从本地扫描库里读到文件名。"
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                            wrapMode: Text.Wrap
+                        }
+
+                        Label {
+                            visible: smartIndexManager.hasScanResults && fileSearchField.text.length === 0
+                            text: "默认先列出最近扫描到的文件记录，输入任意文件名片段后会进一步筛选。"
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                            wrapMode: Text.Wrap
+                        }
+
+                        Repeater {
+                            model: smartIndexManager.fileSearchResults
+
+                            delegate: Rectangle {
+                                required property var modelData
+
+                                Layout.fillWidth: true
+                                radius: 14
+                                color: "#F7F9FC"
+                                border.color: "#E6EAF1"
+                                implicitHeight: fileSearchResultInfo.implicitHeight + 24
+
+                                ColumnLayout {
+                                    id: fileSearchResultInfo
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    spacing: 8
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 10
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.name
+                                            font.pixelSize: 14
+                                            font.weight: Font.DemiBold
+                                            color: window.textPrimary
+                                            elide: Text.ElideMiddle
+                                        }
+
+                                        Rectangle {
+                                            radius: 8
+                                            color: "#EAF7F2"
+                                            border.color: "#D4EBDD"
+                                            width: fileSearchKindLabel.implicitWidth + 16
+                                            height: 24
+
+                                            Label {
+                                                id: fileSearchKindLabel
+                                                anchors.centerIn: parent
+                                                text: modelData.kind
+                                                font.pixelSize: 11
+                                                color: "#177D62"
+                                            }
+                                        }
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: modelData.directoryPath
+                                        elide: Text.ElideMiddle
+                                        font.pixelSize: 11
+                                        color: window.textTertiary
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 12
+
+                                        Label {
+                                            text: modelData.sizeText
+                                            font.pixelSize: 11
+                                            color: window.textSecondary
+                                        }
+
+                                        Label {
+                                            text: modelData.modifiedAt.length > 0
+                                                  ? ("修改时间 " + modelData.modifiedAt)
+                                                  : "修改时间未知"
+                                            font.pixelSize: 11
+                                            color: window.textSecondary
+                                        }
+
+                                        Item {
+                                            Layout.fillWidth: true
+                                        }
+
+                                        Button {
+                                            text: "打开"
+                                            onClicked: fileBrowser.openPath(modelData.path)
+                                        }
+
+                                        Button {
+                                            text: "打开目录"
+                                            onClicked: fileBrowser.openPath(modelData.directoryPath)
+                                        }
+
+                                        Button {
+                                            text: "复制路径"
+                                            onClicked: fileBrowser.copyPathToClipboard(modelData.path)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Label {
+                            visible: smartIndexManager.hasScanResults
+                                     && fileSearchField.text.length > 0
+                                     && smartIndexManager.fileSearchResults.length === 0
+                            text: "没有命中文件名，换一个关键词试试。"
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                        }
+
+                        Label {
+                            visible: smartIndexManager.fileSearchResults.length > 0
+                            text: fileSearchField.text.length > 0
+                                  ? "为避免列表过长，这里最多展示前 200 条命中结果。"
+                                  : "默认展示最近 200 条扫描记录，方便先确认本地已经有检索数据。"
+                            font.pixelSize: 11
+                            color: window.textTertiary
                         }
                     }
                 }

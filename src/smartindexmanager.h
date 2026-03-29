@@ -18,6 +18,7 @@ class SmartIndexManager : public QObject
     Q_PROPERTY(QString fullScanRoot READ fullScanRoot CONSTANT)
     Q_PROPERTY(QString databasePath READ databasePath CONSTANT)
     Q_PROPERTY(QString semanticQuery READ semanticQuery WRITE setSemanticQuery NOTIFY semanticQueryChanged)
+    Q_PROPERTY(QString fileSearchQuery READ fileSearchQuery WRITE setFileSearchQuery NOTIFY fileSearchQueryChanged)
     Q_PROPERTY(QString lastIndexedPath READ lastIndexedPath NOTIFY progressChanged)
     Q_PROPERTY(QString currentScanPath READ currentScanPath NOTIFY scanProgressChanged)
     Q_PROPERTY(QString lastErrorMessage READ lastErrorMessage NOTIFY lastErrorMessageChanged)
@@ -43,6 +44,7 @@ class SmartIndexManager : public QObject
     Q_PROPERTY(QVariantList topFileTypes READ topFileTypes NOTIFY summaryChanged)
     Q_PROPERTY(QVariantList recentRuns READ recentRuns NOTIFY summaryChanged)
     Q_PROPERTY(QVariantList semanticResults READ semanticResults NOTIFY semanticResultsChanged)
+    Q_PROPERTY(QVariantList fileSearchResults READ fileSearchResults NOTIFY fileSearchResultsChanged)
     Q_PROPERTY(QString graphFocusPath READ graphFocusPath NOTIFY graphChanged)
     Q_PROPERTY(QString graphFocusLabel READ graphFocusLabel NOTIFY graphChanged)
     Q_PROPERTY(QVariantList graphNodes READ graphNodes NOTIFY graphChanged)
@@ -62,6 +64,7 @@ public:
     QString fullScanRoot() const;
     QString databasePath() const;
     QString semanticQuery() const;
+    QString fileSearchQuery() const;
     QString lastIndexedPath() const;
     QString currentScanPath() const;
     QString lastErrorMessage() const;
@@ -87,6 +90,7 @@ public:
     QVariantList topFileTypes() const;
     QVariantList recentRuns() const;
     QVariantList semanticResults() const;
+    QVariantList fileSearchResults() const;
     QString graphFocusPath() const;
     QString graphFocusLabel() const;
     QVariantList graphNodes() const;
@@ -103,10 +107,12 @@ public:
     Q_INVOKABLE void refreshSummary();
     Q_INVOKABLE QString formatBytes(qint64 bytes) const;
     Q_INVOKABLE void searchSemantic(const QString &query);
+    Q_INVOKABLE void searchFiles(const QString &query);
     Q_INVOKABLE void refreshRelationGraph(const QString &focusPath = QString());
 
 public slots:
     void setSemanticQuery(const QString &query);
+    void setFileSearchQuery(const QString &query);
 
 signals:
     void indexingChanged();
@@ -118,6 +124,8 @@ signals:
     void summaryChanged();
     void semanticQueryChanged();
     void semanticResultsChanged();
+    void fileSearchQueryChanged();
+    void fileSearchResultsChanged();
     void graphChanged();
     void lastErrorMessageChanged();
 
@@ -162,7 +170,9 @@ private:
     void refreshSummaryData();
     void restoreLastScanState();
     QVariantList loadSemanticResults(const QString &query) const;
+    QVariantList loadFileSearchResults(const QString &query) const;
     void updateSemanticResults(const QVariantList &results);
+    void updateFileSearchResults(const QVariantList &results);
     void updateGraphData(const QString &focusPath,
                          const QString &focusLabel,
                          const QVariantList &nodes,
@@ -208,6 +218,8 @@ private:
     QVariantList m_recentRuns;
     QString m_semanticQuery;
     QVariantList m_semanticResults;
+    QString m_fileSearchQuery;
+    QVariantList m_fileSearchResults;
     QString m_graphFocusPath;
     QString m_graphFocusLabel;
     QVariantList m_graphNodes;
