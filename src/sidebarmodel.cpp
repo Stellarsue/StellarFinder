@@ -2,8 +2,10 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QProcess>
 #include <QSet>
 #include <QStandardPaths>
+#include <QStorageInfo>
 
 namespace {
 
@@ -12,7 +14,8 @@ void appendLocation(QVector<SidebarModel::SidebarEntry> &entries,
                     const QString &section,
                     const QString &title,
                     const QString &path,
-                    const QString &symbolName)
+                    const QString &symbolName,
+                    bool isVolume = false)
 {
     if (path.isEmpty()) {
         return;
@@ -33,6 +36,7 @@ void appendLocation(QVector<SidebarModel::SidebarEntry> &entries,
         absolutePath,
         section,
         symbolName,
+        isVolume,
     });
     seenPaths.insert(absolutePath);
 }
@@ -67,6 +71,9 @@ QString locateOneDrive()
 SidebarModel::SidebarModel(QObject *parent)
     : QAbstractListModel(parent)
 {
+    m_volumeRefreshTimer.setInterval(3000);
+    connect(&m_volumeRefreshTimer, &QTimer::timeout, this, &SidebarModel::refresh);
+    m_volumeRefreshTimer.start();
     refresh();
 }
 
@@ -95,6 +102,8 @@ QVariant SidebarModel::data(const QModelIndex &index, int role) const
         return entry.section;
     case SymbolNameRole:
         return entry.symbolName;
+    case IsVolumeRole:
+        return entry.isVolume;
     default:
         return {};
     }
@@ -107,6 +116,7 @@ QHash<int, QByteArray> SidebarModel::roleNames() const
         {PathRole, "path"},
         {SectionRole, "section"},
         {SymbolNameRole, "symbolName"},
+        {IsVolumeRole, "isVolume"},
     };
 }
 
@@ -137,6 +147,22 @@ QString SidebarModel::selectedPathFor(const QString &currentPath) const
     }
 
     return bestMatch;
+}
+
+bool SidebarModel::ejectVolume(const QString &path)
+{
+    const QString absolutePath = QDir(path).absolutePath();
+    if (!absolutePath.startsWith(QStringLiteral("/Volumes/"))) {
+        return false;
+    }
+
+#ifdef Q_OS_MACOS
+    return QProcess::startDetached(QStringLiteral("/usr/sbin/diskutil"),
+                                   {QStringLiteral("unmount"), absolutePath});
+#else
+    Q_UNUSED(absolutePath);
+    return false;
+#endif
 }
 
 void SidebarModel::refresh()
@@ -212,18 +238,37 @@ void SidebarModel::refresh()
                    QStringLiteral("Macintosh HD"),
                    QStringLiteral("/"),
                    QStringLiteral("internaldrive"));
+    const QList<QStorageInfo> mountedVolumes = QStorageInfo::mountedVolumes();
+    for (const QStorageInfo &storage : mountedVolumes) {
+        const QString rootPath = QDir(storage.rootPath()).absolutePath();
+        if (!storage.isValid() || !storage.isReady()
+            || !rootPath.startsWith(QStringLiteral("/Volumes/"))) {
+            continue;
+        }
+
+        QString title = storage.displayName().trimmed();
+        if (title.isEmpty()) {
+            title = QFileInfo(rootPath).fileName();
+        }
+        appendLocation(nextEntries,
+                       seenPaths,
+                       QStringLiteral("位置"),
+                       title,
+                       rootPath,
+                       QStringLiteral("externaldrive"),
+                       true);
+    }
+
     appendLocation(nextEntries,
                    seenPaths,
                    QStringLiteral("位置"),
                    QStringLiteral("网络"),
                    QStringLiteral("/Network"),
                    QStringLiteral("network"));
-    appendLocation(nextEntries,
-                   seenPaths,
-                   QStringLiteral("位置"),
-                   QStringLiteral("磁盘"),
-                   QStringLiteral("/Volumes"),
-                   QStringLiteral("externaldrive"));
+
+    if (nextEntries == m_entries) {
+        return;
+    }
 
     beginResetModel();
     m_entries = std::move(nextEntries);

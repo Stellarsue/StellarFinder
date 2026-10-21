@@ -5,37 +5,59 @@ ToolButton {
     id: control
 
     property string symbolName: "chevron.left"
-    property color activeColor: "#2B2B31"
-    property color normalColor: "#70727A"
-    property color disabledColor: "#B9BCC4"
+    property int iconSize: 14
+    property string iconWeight: "medium"
+    property color activeColor: control.palette.buttonText
+    property color normalColor: Qt.rgba(control.palette.buttonText.r,
+                                        control.palette.buttonText.g,
+                                        control.palette.buttonText.b,
+                                        0.76)
+    property color disabledColor: Qt.rgba(control.palette.buttonText.r,
+                                          control.palette.buttonText.g,
+                                          control.palette.buttonText.b,
+                                          0.28)
 
-    implicitWidth: 30
-    implicitHeight: 30
+    implicitWidth: 28
+    implicitHeight: 28
     padding: 0
     hoverEnabled: true
 
     background: Rectangle {
-        radius: 8
+        radius: 6
         color: {
             if (!control.enabled)
                 return "transparent"
             if (control.down)
-                return "#E7E8ED"
+                return Qt.rgba(control.palette.buttonText.r,
+                               control.palette.buttonText.g,
+                               control.palette.buttonText.b,
+                               0.15)
             if (control.checked)
-                return "#FFFFFF"
+                return Qt.rgba(control.palette.buttonText.r,
+                               control.palette.buttonText.g,
+                               control.palette.buttonText.b,
+                               0.10)
             if (control.hovered)
-                return "#F1F2F6"
+                return Qt.rgba(control.palette.buttonText.r,
+                               control.palette.buttonText.g,
+                               control.palette.buttonText.b,
+                               0.075)
             return "transparent"
         }
-        border.color: control.checked ? "#E0E1E7" : "transparent"
+        border.color: control.visualFocus
+                      ? Qt.rgba(control.palette.highlight.r,
+                                control.palette.highlight.g,
+                                control.palette.highlight.b,
+                                0.72)
+                      : "transparent"
     }
 
     contentItem: MacSymbolIcon {
         anchors.centerIn: parent
-        width: 14
-        height: 14
-        pointSize: 14
-        weight: "medium"
+        width: control.iconSize
+        height: control.iconSize
+        pointSize: control.iconSize
+        weight: control.iconWeight
         symbolName: control.symbolName
         tintColor: control.enabled
                    ? (control.checked || control.down ? control.activeColor : control.normalColor)

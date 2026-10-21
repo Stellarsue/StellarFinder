@@ -10,14 +10,13 @@ Control {
     signal backRequested()
     signal forwardRequested()
 
-    implicitWidth: 74
-    implicitHeight: 30
+    implicitWidth: 60
+    implicitHeight: 28
     padding: 0
 
     background: Rectangle {
-        radius: 9
-        color: Qt.rgba(0.937, 0.942, 0.956, 0.9)
-        border.color: "#D9DDE6"
+        color: "transparent"
+        border.color: "transparent"
     }
 
     contentItem: Row {
@@ -32,25 +31,37 @@ Control {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 1
                 height: 12
-                color: "#D4D8E1"
+                color: Qt.rgba(control.palette.buttonText.r,
+                               control.palette.buttonText.g,
+                               control.palette.buttonText.b,
+                               0.14)
             }
 
             Rectangle {
                 anchors.fill: parent
-                anchors.margins: 2
-                radius: 7
-                color: backArea.pressed ? "#E3E6ED" : (backArea.containsMouse ? Qt.rgba(1, 1, 1, 0.38) : "transparent")
+                anchors.margins: 1
+                radius: 6
+                color: backArea.pressed
+                       ? Qt.rgba(control.palette.buttonText.r, control.palette.buttonText.g,
+                                 control.palette.buttonText.b, 0.15)
+                       : (backArea.containsMouse
+                          ? Qt.rgba(control.palette.buttonText.r, control.palette.buttonText.g,
+                                    control.palette.buttonText.b, 0.075)
+                          : "transparent")
                 visible: control.canGoBack
             }
 
             MacSymbolIcon {
                 anchors.centerIn: parent
-                width: 13
-                height: 13
-                pointSize: 13
+                width: 12
+                height: 12
+                pointSize: 12
                 weight: "semibold"
                 symbolName: "chevron.left"
-                tintColor: control.canGoBack ? "#4C4F57" : "#B9BEC8"
+                tintColor: control.canGoBack
+                           ? control.palette.buttonText
+                           : Qt.rgba(control.palette.buttonText.r, control.palette.buttonText.g,
+                                     control.palette.buttonText.b, 0.26)
             }
 
             MouseArea {
@@ -68,20 +79,29 @@ Control {
 
             Rectangle {
                 anchors.fill: parent
-                anchors.margins: 2
-                radius: 7
-                color: forwardArea.pressed ? "#E3E6ED" : (forwardArea.containsMouse ? Qt.rgba(1, 1, 1, 0.38) : "transparent")
+                anchors.margins: 1
+                radius: 6
+                color: forwardArea.pressed
+                       ? Qt.rgba(control.palette.buttonText.r, control.palette.buttonText.g,
+                                 control.palette.buttonText.b, 0.15)
+                       : (forwardArea.containsMouse
+                          ? Qt.rgba(control.palette.buttonText.r, control.palette.buttonText.g,
+                                    control.palette.buttonText.b, 0.075)
+                          : "transparent")
                 visible: control.canGoForward
             }
 
             MacSymbolIcon {
                 anchors.centerIn: parent
-                width: 13
-                height: 13
-                pointSize: 13
+                width: 12
+                height: 12
+                pointSize: 12
                 weight: "semibold"
                 symbolName: "chevron.right"
-                tintColor: control.canGoForward ? "#4C4F57" : "#B9BEC8"
+                tintColor: control.canGoForward
+                           ? control.palette.buttonText
+                           : Qt.rgba(control.palette.buttonText.r, control.palette.buttonText.g,
+                                     control.palette.buttonText.b, 0.26)
             }
 
             MouseArea {
@@ -94,4 +114,3 @@ Control {
         }
     }
 }
-

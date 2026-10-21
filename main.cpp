@@ -1,5 +1,4 @@
 #include <QApplication>
-#include <QFont>
 #include <QQuickWindow>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -26,14 +25,15 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     app.setApplicationName("StellarFinder");
     app.setApplicationDisplayName("StellarFinder");
-    QFont::insertSubstitution(QStringLiteral("Sans Serif"), QStringLiteral(".AppleSystemUIFont"));
-    app.setFont(QFont(QStringLiteral(".AppleSystemUIFont")));
-
     FileBrowserModel fileBrowser;
     ColumnBrowserModel columnBrowser(&fileBrowser);
     LicenseManager licenseManager;
     SidebarModel sidebarModel;
     SmartIndexManager smartIndexManager;
+    QObject::connect(&fileBrowser,
+                     &FileBrowserModel::folderActivationFeedbackRequested,
+                     &app,
+                     []() { playFolderOpenFeedback(); });
     const bool developerModeEnabled =
 #ifdef QT_DEBUG
         true;

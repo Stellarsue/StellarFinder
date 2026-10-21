@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 
@@ -11,18 +13,33 @@ Control {
         { mode: "columns", symbol: "rectangle.split.3x1" },
         { mode: "gallery", symbol: "rectangle.grid.1x2" }
     ]
-    property color backgroundColor: Qt.rgba(0.937, 0.942, 0.956, 0.88)
-    property color borderColor: "#DDE0E8"
-    property color selectionColor: "#FFFFFF"
-    property color selectionBorderColor: "#E4E7EE"
-    property color iconColor: "#777A82"
-    property color activeIconColor: "#2D2F35"
-    property color separatorColor: Qt.rgba(0.82, 0.84, 0.88, 0.8)
+    property color backgroundColor: Qt.rgba(control.palette.buttonText.r,
+                                            control.palette.buttonText.g,
+                                            control.palette.buttonText.b,
+                                            0.075)
+    property color borderColor: Qt.rgba(control.palette.buttonText.r,
+                                        control.palette.buttonText.g,
+                                        control.palette.buttonText.b,
+                                        0.12)
+    property color selectionColor: control.palette.button
+    property color selectionBorderColor: Qt.rgba(control.palette.buttonText.r,
+                                                 control.palette.buttonText.g,
+                                                 control.palette.buttonText.b,
+                                                 0.16)
+    property color iconColor: Qt.rgba(control.palette.buttonText.r,
+                                      control.palette.buttonText.g,
+                                      control.palette.buttonText.b,
+                                      0.66)
+    property color activeIconColor: control.palette.buttonText
+    property color separatorColor: Qt.rgba(control.palette.buttonText.r,
+                                           control.palette.buttonText.g,
+                                           control.palette.buttonText.b,
+                                           0.14)
 
     signal modeChosen(string mode)
 
-    implicitWidth: 134
-    implicitHeight: 30
+    implicitWidth: 124
+    implicitHeight: 28
     padding: 0
 
     function indexForMode(mode) {
@@ -37,7 +54,7 @@ Control {
     readonly property real segmentWidth: width / Math.max(1, items.length)
 
     background: Rectangle {
-        radius: 9
+        radius: 7
         color: control.backgroundColor
         border.color: control.borderColor
     }
@@ -51,7 +68,7 @@ Control {
             y: 2
             width: control.segmentWidth - 4
             height: parent.height - 4
-            radius: 7
+            radius: 5
             color: control.selectionColor
             border.color: control.selectionBorderColor
 
@@ -72,7 +89,7 @@ Control {
                 required property var modelData
                 required property int index
 
-                x: index * control.segmentWidth
+                x: segment.index * control.segmentWidth
                 width: control.segmentWidth
                 height: parent.height
 
@@ -80,17 +97,21 @@ Control {
                 property bool hovered: hitArea.containsMouse
 
                 Rectangle {
-                    visible: !selected && hovered
+                    visible: !segment.selected && segment.hovered
                     x: 3
                     y: 3
                     width: parent.width - 6
                     height: parent.height - 6
-                    radius: 7
-                    color: Qt.rgba(1.0, 1.0, 1.0, 0.34)
+                    radius: 5
+                    color: Qt.rgba(control.palette.buttonText.r,
+                                   control.palette.buttonText.g,
+                                   control.palette.buttonText.b,
+                                   0.055)
                 }
 
                 Rectangle {
-                    visible: index > 0 && !selected && control.currentIndex !== index - 1
+                    visible: segment.index > 0 && !segment.selected
+                             && control.currentIndex !== segment.index - 1
                     width: 1
                     height: 12
                     radius: 1
@@ -101,12 +122,12 @@ Control {
 
                 MacSymbolIcon {
                     anchors.centerIn: parent
-                    width: 13
-                    height: 13
-                    pointSize: 13
-                    weight: selected ? "semibold" : "medium"
-                    symbolName: modelData.symbol
-                    tintColor: selected ? control.activeIconColor : control.iconColor
+                    width: 14
+                    height: 14
+                    pointSize: 14
+                    weight: "medium"
+                    symbolName: segment.modelData.symbol
+                    tintColor: segment.selected ? control.activeIconColor : control.iconColor
                 }
 
                 MouseArea {
@@ -122,4 +143,3 @@ Control {
         }
     }
 }
-

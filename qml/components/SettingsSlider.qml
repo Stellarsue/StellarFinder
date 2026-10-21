@@ -4,63 +4,77 @@ import QtQuick.Controls
 Slider {
     id: control
 
-    property color accentColor: "#0A84FF"
-    property color trackColor: "#E5E9F1"
-    property color borderColor: "#D5DAE4"
-    property color knobColor: "#FFFFFF"
+    function withAlpha(color, alpha) {
+        return Qt.rgba(color.r, color.g, color.b, alpha)
+    }
+
+    readonly property bool darkAppearance: Application.styleHints.colorScheme === Qt.Dark
+
+    property color accentColor: palette.highlight
+    property color trackColor: darkAppearance
+                               ? withAlpha(palette.light, 0.2)
+                               : withAlpha(palette.dark, 0.16)
+    property color borderColor: withAlpha(palette.dark, 0.16)
+    property color knobColor: palette.light
 
     implicitHeight: 24
-    leftPadding: 6
-    rightPadding: 6
+    leftPadding: 7
+    rightPadding: 7
     topPadding: 0
     bottomPadding: 0
     hoverEnabled: true
+    opacity: enabled ? 1 : 0.45
 
     background: Item {
         x: control.leftPadding
-        y: Math.round((control.availableHeight - 8) / 2)
+        y: Math.round((control.availableHeight - height) / 2)
         width: control.availableWidth
-        height: 8
+        height: 4
 
         Rectangle {
             anchors.fill: parent
-            radius: 4
+            radius: height / 2
             color: control.trackColor
             border.width: 1
             border.color: control.borderColor
         }
 
         Rectangle {
-            width: Math.max(8, control.visualPosition * parent.width)
+            width: control.visualPosition * parent.width
             height: parent.height
-            radius: 4
-            color: control.enabled ? control.accentColor : "#BFD8FB"
+            radius: height / 2
+            color: control.accentColor
         }
     }
 
-    handle: Rectangle {
+    handle: Item {
         x: control.leftPadding + control.visualPosition * (control.availableWidth - width)
         y: Math.round((control.availableHeight - height) / 2)
-        width: control.pressed ? 18 : 16
-        height: control.pressed ? 18 : 16
-        radius: width / 2
-        color: control.knobColor
-        border.width: 1
-        border.color: control.pressed ? Qt.darker(control.accentColor, 1.08) : "#CFD5DF"
+        width: 16
+        height: 16
 
-        Behavior on x {
-            NumberAnimation {
-                duration: control.pressed ? 0 : 100
-                easing.type: Easing.OutCubic
-            }
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -3
+            radius: width / 2
+            color: "transparent"
+            border.width: 2
+            border.color: control.withAlpha(control.accentColor, 0.46)
+            visible: control.visualFocus
         }
 
-        Behavior on width {
-            NumberAnimation { duration: 90 }
-        }
+        Rectangle {
+            anchors.centerIn: parent
+            width: control.pressed ? 16 : (control.hovered ? 15 : 14)
+            height: width
+            radius: width / 2
+            color: control.knobColor
+            border.width: 1
+            border.color: control.pressed
+                          ? control.withAlpha(control.accentColor, 0.72)
+                          : control.withAlpha(control.palette.dark, 0.26)
 
-        Behavior on height {
-            NumberAnimation { duration: 90 }
+            Behavior on width { NumberAnimation { duration: 80 } }
         }
     }
 }

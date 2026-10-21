@@ -42,3 +42,27 @@ void configureMacWindow(QWindow *window)
     Q_UNUSED(window);
 #endif
 }
+
+void playFolderOpenFeedback()
+{
+#ifdef Q_OS_MACOS
+    if (QGuiApplication::platformName() != QStringLiteral("cocoa")) {
+        return;
+    }
+
+    static NSSound *folderOpenSound = nil;
+    if (!folderOpenSound) {
+        folderOpenSound = [NSSound soundNamed:@"Tink"];
+        if (!folderOpenSound) {
+            folderOpenSound = [NSSound soundNamed:@"Pop"];
+        }
+        folderOpenSound.volume = 0.24;
+    }
+
+    if (folderOpenSound) {
+        [folderOpenSound stop];
+        folderOpenSound.currentTime = 0.0;
+        [folderOpenSound play];
+    }
+#endif
+}

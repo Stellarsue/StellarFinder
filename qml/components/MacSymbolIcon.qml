@@ -4,13 +4,55 @@ Item {
     id: root
 
     property string symbolName: "questionmark.circle"
-    property color tintColor: "#6E6E73"
+    property color tintColor: Qt.rgba(systemPalette.text.r,
+                                      systemPalette.text.g,
+                                      systemPalette.text.b,
+                                      0.68)
+    property int iconSize: 0
     property int pointSize: Math.max(12, Math.round(Math.min(width, height)))
     property string weight: "regular"
-    property string fallbackSymbolName: "questionmark.circle"
+    property string fallbackSymbolName: semanticFallback(symbolName)
 
-    implicitWidth: 18
-    implicitHeight: 18
+    implicitWidth: iconSize > 0 ? iconSize : 18
+    implicitHeight: iconSize > 0 ? iconSize : 18
+
+    Accessible.ignored: true
+
+    SystemPalette {
+        id: systemPalette
+    }
+
+    function semanticFallback(name) {
+        const fallbacks = {
+            "sparkle.magnifyingglass": "magnifyingglass",
+            "point.3.connected.trianglepath.dotted": "circle.grid.cross",
+            "doc.text.magnifyingglass": "doc.text",
+            "externaldrive.badge.plus": "externaldrive",
+            "tray.and.arrow.down": "tray",
+            "key.horizontal": "key",
+            "person.badge.key": "person.crop.circle.badge.checkmark",
+            "list.clipboard": "list.bullet.rectangle",
+            "arrow.up.arrow.down": "arrow.up.arrow.down.circle",
+            "house.fill": "house",
+            "doc.text.fill": "doc.text",
+            "arrow.down.circle.fill": "arrow.down.circle",
+            "photo.fill": "photo",
+            "film.fill": "film",
+            "square.grid.2x2.fill": "square.grid.2x2",
+            "icloud.fill": "icloud",
+            "cloud.fill": "cloud",
+            "internaldrive.fill": "internaldrive",
+            "externaldrive.fill": "externaldrive",
+            "tray.and.arrow.down.fill": "tray.and.arrow.down",
+            "checkmark.seal.fill": "checkmark.seal",
+            "key.horizontal.fill": "key.horizontal",
+            "list.clipboard.fill": "list.clipboard",
+            "trash.fill": "trash",
+            "info.circle.fill": "info.circle",
+            "gearshape.fill": "gearshape"
+        }
+        return fallbacks[name] || "questionmark.circle"
+    }
 
     function colorToken(value) {
         const text = value.toString()
@@ -38,4 +80,3 @@ Item {
         cache: true
     }
 }
-

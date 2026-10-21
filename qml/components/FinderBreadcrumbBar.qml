@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -14,8 +16,8 @@ Control {
     signal copyPathRequested(string path)
     signal openTerminalRequested(string path)
 
-    implicitWidth: 380
-    implicitHeight: 34
+    implicitWidth: 280
+    implicitHeight: 28
     padding: 0
 
     readonly property var segments: buildSegments(currentPath)
@@ -47,9 +49,15 @@ Control {
     }
 
     background: Rectangle {
-        radius: 10
-        color: Qt.rgba(1.0, 1.0, 1.0, 0.76)
-        border.color: "#E0E3EA"
+        radius: 7
+        color: Qt.rgba(control.palette.buttonText.r,
+                       control.palette.buttonText.g,
+                       control.palette.buttonText.b,
+                       0.055)
+        border.color: Qt.rgba(control.palette.buttonText.r,
+                              control.palette.buttonText.g,
+                              control.palette.buttonText.b,
+                              0.09)
     }
 
     contentItem: RowLayout {
@@ -66,7 +74,10 @@ Control {
                 pointSize: 14
                 weight: "medium"
                 symbolName: control.currentPath === "/" ? "internaldrive" : "folder"
-                tintColor: "#7F828B"
+                tintColor: Qt.rgba(control.palette.buttonText.r,
+                                   control.palette.buttonText.g,
+                                   control.palette.buttonText.b,
+                                   0.64)
             }
 
             MouseArea {
@@ -120,7 +131,7 @@ Control {
                         spacing: 4
 
                         Item {
-                            visible: index > 0
+                            visible: crumbRow.index > 0
                             width: visible ? 12 : 0
                             height: parent.height
 
@@ -131,17 +142,23 @@ Control {
                                 pointSize: 8
                                 weight: "semibold"
                                 symbolName: "chevron.right"
-                                tintColor: "#A7AAB3"
+                                tintColor: Qt.rgba(control.palette.buttonText.r,
+                                                   control.palette.buttonText.g,
+                                                   control.palette.buttonText.b,
+                                                   0.38)
                             }
                         }
 
                         Rectangle {
-                            height: 24
-                            width: crumbLabel.implicitWidth + 14
-                            radius: 7
+                            height: 22
+                            width: crumbLabel.implicitWidth + 12
+                            radius: 5
                             anchors.verticalCenter: parent.verticalCenter
                             color: crumbArea.containsMouse
-                                   ? Qt.rgba(0.955, 0.961, 0.976, 0.95)
+                                   ? Qt.rgba(control.palette.buttonText.r,
+                                             control.palette.buttonText.g,
+                                             control.palette.buttonText.b,
+                                             0.075)
                                    : "transparent"
                             border.color: "transparent"
 
@@ -149,9 +166,14 @@ Control {
                                 id: crumbLabel
                                 anchors.centerIn: parent
                                 text: crumbRow.modelData.title
-                                font.pixelSize: 12
-                                font.weight: index === control.segments.length - 1 ? Font.DemiBold : Font.Medium
-                                color: index === control.segments.length - 1 ? "#2B2C31" : "#666A73"
+                                font.pixelSize: 11
+                                font.weight: crumbRow.index === control.segments.length - 1 ? Font.DemiBold : Font.Medium
+                                color: crumbRow.index === control.segments.length - 1
+                                       ? control.palette.buttonText
+                                       : Qt.rgba(control.palette.buttonText.r,
+                                                 control.palette.buttonText.g,
+                                                 control.palette.buttonText.b,
+                                                 0.68)
                             }
 
                             MouseArea {
@@ -178,7 +200,10 @@ Control {
         Rectangle {
             Layout.preferredWidth: 1
             Layout.fillHeight: true
-            color: "#E4E7ED"
+            color: Qt.rgba(control.palette.buttonText.r,
+                           control.palette.buttonText.g,
+                           control.palette.buttonText.b,
+                           0.12)
         }
 
         Item {
@@ -188,8 +213,14 @@ Control {
             Rectangle {
                 anchors.fill: parent
                 anchors.margins: 2
-                radius: 7
-                color: upArea.pressed ? "#E7EAF0" : (upArea.containsMouse ? Qt.rgba(0.955, 0.961, 0.976, 0.95) : "transparent")
+                radius: 5
+                color: upArea.pressed
+                       ? Qt.rgba(control.palette.buttonText.r, control.palette.buttonText.g,
+                                 control.palette.buttonText.b, 0.15)
+                       : (upArea.containsMouse
+                          ? Qt.rgba(control.palette.buttonText.r, control.palette.buttonText.g,
+                                    control.palette.buttonText.b, 0.075)
+                          : "transparent")
                 visible: control.canGoUp
             }
 
@@ -198,9 +229,12 @@ Control {
                 width: 12
                 height: 12
                 pointSize: 12
-                weight: "semibold"
-                symbolName: "chevron.up"
-                tintColor: control.canGoUp ? "#53565E" : "#B9BEC8"
+                weight: "medium"
+                symbolName: "arrow.up"
+                tintColor: control.canGoUp
+                           ? control.palette.buttonText
+                           : Qt.rgba(control.palette.buttonText.r, control.palette.buttonText.g,
+                                     control.palette.buttonText.b, 0.26)
             }
 
             MouseArea {

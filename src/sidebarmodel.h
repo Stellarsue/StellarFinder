@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QTimer>
 #include <QVector>
 
 class SidebarModel : public QAbstractListModel
@@ -12,7 +13,8 @@ public:
         TitleRole = Qt::UserRole + 1,
         PathRole,
         SectionRole,
-        SymbolNameRole
+        SymbolNameRole,
+        IsVolumeRole
     };
 
     struct SidebarEntry {
@@ -20,6 +22,9 @@ public:
         QString path;
         QString section;
         QString symbolName;
+        bool isVolume = false;
+
+        bool operator==(const SidebarEntry &) const = default;
     };
 
     explicit SidebarModel(QObject *parent = nullptr);
@@ -30,7 +35,9 @@ public:
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE QString selectedPathFor(const QString &currentPath) const;
+    Q_INVOKABLE bool ejectVolume(const QString &path);
 
 private:
     QVector<SidebarEntry> m_entries;
+    QTimer m_volumeRefreshTimer;
 };

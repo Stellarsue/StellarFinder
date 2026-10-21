@@ -120,7 +120,8 @@ NSImage *configuredSymbolImage(const QString &name, const int pointSize, const Q
             [NSImageSymbolConfiguration configurationWithPointSize:pointSize
                                                             weight:fontWeightForString(weight)
                                                              scale:symbolScaleForPointSize(pointSize)];
-        return [image imageWithSymbolConfiguration:configuration] ?: image;
+        NSImage *configuredImage = [image imageWithSymbolConfiguration:configuration];
+        return configuredImage ? configuredImage : image;
     }
 
     return nil;

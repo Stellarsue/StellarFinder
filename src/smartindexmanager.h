@@ -7,6 +7,10 @@
 #include <QTimer>
 #include <QVariantList>
 
+#include <memory>
+
+class QLockFile;
+
 class SmartIndexManager : public QObject
 {
     Q_OBJECT
@@ -39,10 +43,17 @@ class SmartIndexManager : public QObject
     Q_PROPERTY(int duplicateGroupCount READ duplicateGroupCount NOTIFY summaryChanged)
     Q_PROPERTY(int duplicateFileCount READ duplicateFileCount NOTIFY summaryChanged)
     Q_PROPERTY(int messyFileCount READ messyFileCount NOTIFY summaryChanged)
+    Q_PROPERTY(int recentFileCount READ recentFileCount NOTIFY summaryChanged)
+    Q_PROPERTY(int largeFileCount READ largeFileCount NOTIFY summaryChanged)
+    Q_PROPERTY(int intelligenceScore READ intelligenceScore NOTIFY summaryChanged)
     Q_PROPERTY(qint64 indexedTotalBytes READ indexedTotalBytes NOTIFY summaryChanged)
+    Q_PROPERTY(qint64 largeFileBytes READ largeFileBytes NOTIFY summaryChanged)
+    Q_PROPERTY(qint64 potentialCleanupBytes READ potentialCleanupBytes NOTIFY summaryChanged)
     Q_PROPERTY(QVariantList topDirectories READ topDirectories NOTIFY summaryChanged)
     Q_PROPERTY(QVariantList topFileTypes READ topFileTypes NOTIFY summaryChanged)
     Q_PROPERTY(QVariantList recentRuns READ recentRuns NOTIFY summaryChanged)
+    Q_PROPERTY(QVariantList cleanupCandidates READ cleanupCandidates NOTIFY summaryChanged)
+    Q_PROPERTY(QVariantList recentFiles READ recentFiles NOTIFY summaryChanged)
     Q_PROPERTY(QVariantList semanticResults READ semanticResults NOTIFY semanticResultsChanged)
     Q_PROPERTY(QVariantList fileSearchResults READ fileSearchResults NOTIFY fileSearchResultsChanged)
     Q_PROPERTY(QString graphFocusPath READ graphFocusPath NOTIFY graphChanged)
@@ -54,6 +65,7 @@ class SmartIndexManager : public QObject
 
 public:
     explicit SmartIndexManager(QObject *parent = nullptr);
+    explicit SmartIndexManager(const QString &databasePath, QObject *parent = nullptr);
     ~SmartIndexManager() override;
 
     bool indexing() const;
@@ -85,10 +97,17 @@ public:
     int duplicateGroupCount() const;
     int duplicateFileCount() const;
     int messyFileCount() const;
+    int recentFileCount() const;
+    int largeFileCount() const;
+    int intelligenceScore() const;
     qint64 indexedTotalBytes() const;
+    qint64 largeFileBytes() const;
+    qint64 potentialCleanupBytes() const;
     QVariantList topDirectories() const;
     QVariantList topFileTypes() const;
     QVariantList recentRuns() const;
+    QVariantList cleanupCandidates() const;
+    QVariantList recentFiles() const;
     QVariantList semanticResults() const;
     QVariantList fileSearchResults() const;
     QString graphFocusPath() const;
@@ -108,6 +127,7 @@ public:
     Q_INVOKABLE QString formatBytes(qint64 bytes) const;
     Q_INVOKABLE void searchSemantic(const QString &query);
     Q_INVOKABLE void searchFiles(const QString &query);
+    Q_INVOKABLE void clearFileSearchResults();
     Q_INVOKABLE void refreshRelationGraph(const QString &focusPath = QString());
 
 public slots:
@@ -140,10 +160,16 @@ private:
         int duplicateGroupCount = 0;
         int duplicateFileCount = 0;
         int messyFileCount = 0;
+        int recentFileCount = 0;
+        int largeFileCount = 0;
         qint64 indexedTotalBytes = 0;
+        qint64 largeFileBytes = 0;
+        qint64 potentialCleanupBytes = 0;
         QVariantList topDirectories;
         QVariantList topFileTypes;
         QVariantList recentRuns;
+        QVariantList cleanupCandidates;
+        QVariantList recentFiles;
     };
 
     bool openDatabase();
@@ -154,9 +180,12 @@ private:
     void setScanning(bool scanning);
     void setStatusText(const QString &text);
     void setLastErrorMessage(const QString &message);
-    void finishCurrentRun(const QString &status, const QString &errorMessage = QString());
+    bool acquireOperationLock();
+    void releaseOperationLock();
+    bool finishCurrentRun(const QString &status, const QString &errorMessage = QString());
     void finishCurrentScan(const QString &statusMessage);
-    QStringList collectFilePaths(const QString &rootPath, int *directoryCount) const;
+    bool prepareIndexQueue(int scanRunId);
+    bool pruneStaleScanRows(int scanRunId);
     void indexFile(const QString &path);
     QString detectKind(const QFileInfo &info) const;
     bool shouldExtractText(const QFileInfo &info) const;
@@ -166,6 +195,8 @@ private:
     QVariantList loadTopDirectories() const;
     QVariantList loadTopFileTypes() const;
     QVariantList loadRecentRuns() const;
+    QVariantList loadCleanupCandidates() const;
+    QVariantList loadRecentFiles() const;
     void applySummarySnapshot(const SummarySnapshot &snapshot);
     void refreshSummaryData();
     void restoreLastScanState();
@@ -184,9 +215,9 @@ private:
     QSqlDatabase m_database;
     QString m_connectionName;
     QString m_databasePath;
+    std::unique_ptr<QLockFile> m_operationLock;
     QTimer m_batchTimer;
     QTimer m_scanTimer;
-    QStringList m_pendingFilePaths;
     QStringList m_pendingDirectoryPaths;
     QString m_currentRootPath;
     QString m_statusText;
@@ -196,7 +227,8 @@ private:
     QString m_runToken;
     int m_currentRunId = -1;
     int m_currentScanRunId = -1;
-    int m_nextPendingIndex = 0;
+    int m_indexSourceScanRunId = -1;
+    qint64 m_indexCursorRowId = 0;
     int m_nextPendingDirectoryIndex = 0;
     int m_queuedFileCount = 0;
     int m_processedFileCount = 0;
@@ -212,10 +244,16 @@ private:
     int m_duplicateGroupCount = 0;
     int m_duplicateFileCount = 0;
     int m_messyFileCount = 0;
+    int m_recentFileCount = 0;
+    int m_largeFileCount = 0;
     qint64 m_indexedTotalBytes = 0;
+    qint64 m_largeFileBytes = 0;
+    qint64 m_potentialCleanupBytes = 0;
     QVariantList m_topDirectories;
     QVariantList m_topFileTypes;
     QVariantList m_recentRuns;
+    QVariantList m_cleanupCandidates;
+    QVariantList m_recentFiles;
     QString m_semanticQuery;
     QVariantList m_semanticResults;
     QString m_fileSearchQuery;
@@ -228,4 +266,6 @@ private:
     QVariantList m_graphRelatedItems;
     bool m_indexing = false;
     bool m_scanning = false;
+    bool m_contentIndexingEnabled = false;
+    bool m_runHadDatabaseError = false;
 };
