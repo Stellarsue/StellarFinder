@@ -7,8 +7,8 @@
 <p align="center"><strong>在 Mac 上浏览文件、按线索找资料、整理磁盘空间。</strong></p>
 
 <p align="center">
+  <a href="https://github.com/Stellarsue/StellarFinder/releases/latest">下载 macOS 版</a> ·
   <a href="#开始使用">开始使用</a> ·
-  <a href="https://github.com/Stellarsue/StellarFinder/releases">关注版本发布</a> ·
   <a href="https://github.com/Stellarsue/StellarFinder/issues">提交反馈</a>
 </p>
 
@@ -23,7 +23,11 @@
 
 ## 开始使用
 
-目前可以在 macOS 上从源码试用，GitHub 暂无安装包。构建并启动后，按提示在 **设置 → 授权** 输入从项目维护者处取得的授权码。
+下载 `.dmg`，打开后把 **StellarFinder** 拖到「应用程序」。安装包适用于 macOS 13 或更新版本，支持 Apple 芯片与 Intel Mac。[下载最新版](https://github.com/Stellarsue/StellarFinder/releases/latest)
+
+当前安装包未经 Apple 公证，首次打开时可能出现系统提示。[Apple 官方说明](https://support.apple.com/zh-cn/102445)
+
+启动后，按提示在 **设置 → 授权** 输入从项目维护者处取得的授权码。
 
 1. 打开常用文件夹，按 `⌘F` 搜索当前目录，或按空格快速预览选中的文件。
 2. 切换侧边栏底部的 **智能** 模式。想按文件名查找，打开 **文件快搜** 并扫描当前文件夹。想按时间或正文查找，打开 **智能搜索** 并分析当前文件夹。
