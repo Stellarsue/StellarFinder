@@ -4,11 +4,13 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDrag>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QLocale>
 #include <QMimeData>
+#include <QMetaObject>
 #include <QNetworkInterface>
 #include <QProcess>
 #include <QUrl>
@@ -16,6 +18,22 @@
 #include <QCollator>
 
 #include <algorithm>
+#include <filesystem>
+
+namespace {
+
+bool fileSystemEntryExists(const QString &path)
+{
+    const QFileInfo info(path);
+    return info.exists() || info.isSymLink();
+}
+
+std::filesystem::path nativeFileSystemPath(const QString &path)
+{
+    return std::filesystem::path(QFile::encodeName(path).constData());
+}
+
+} // namespace
 
 FileBrowserModel::FileBrowserModel(QObject *parent)
     : QAbstractListModel(parent)
@@ -214,6 +232,10 @@ void FileBrowserModel::goUp()
 
 void FileBrowserModel::refresh()
 {
+    if (m_dragInProgress) {
+        m_refreshAfterDrag = true;
+        return;
+    }
     setLastErrorMessage({});
     rebuildEntries();
 }
@@ -356,14 +378,8 @@ bool FileBrowserModel::copyPathToClipboard(const QString &path)
 bool FileBrowserModel::copyEntriesToClipboard(const QStringList &paths)
 {
     QList<QUrl> urls;
-    QStringList absolutePaths;
-    for (const QString &path : paths) {
-        const QString absolutePath = localPathFromInput(path);
-        if (absolutePath.isEmpty() || !QFileInfo::exists(absolutePath)
-            || absolutePaths.contains(absolutePath)) {
-            continue;
-        }
-        absolutePaths.push_back(absolutePath);
+    const QStringList absolutePaths = existingLocalPaths(paths);
+    for (const QString &absolutePath : absolutePaths) {
         urls.push_back(QUrl::fromLocalFile(absolutePath));
     }
 
@@ -386,45 +402,154 @@ bool FileBrowserModel::copyEntriesToClipboard(const QStringList &paths)
     return true;
 }
 
-bool FileBrowserModel::pasteEntries(const QString &targetDirectory, bool move)
+bool FileBrowserModel::startCopyDrag(const QStringList &paths)
 {
-    const QString absoluteTargetDirectory = normalizeDirectoryPath(targetDirectory);
-    if (absoluteTargetDirectory.isEmpty()) {
-        setLastErrorMessage(QStringLiteral("无法粘贴：目标文件夹无效。"));
+    const QStringList absolutePaths = existingLocalPaths(paths);
+    if (absolutePaths.isEmpty()) {
+        setLastErrorMessage(QStringLiteral("没有可拖拽的项目。"));
         return false;
     }
 
+    if (m_dragPending || m_dragInProgress) {
+        return true;
+    }
+
+    m_dragPending = true;
+    QMetaObject::invokeMethod(
+        this,
+        [this, absolutePaths]() {
+            m_dragPending = false;
+            if (!(QGuiApplication::mouseButtons() & Qt::LeftButton)) {
+                return;
+            }
+            executeCopyDrag(absolutePaths);
+        },
+        Qt::QueuedConnection);
+    setLastErrorMessage({});
+    return true;
+}
+
+void FileBrowserModel::executeCopyDrag(const QStringList &paths)
+{
+    const QStringList absolutePaths = existingLocalPaths(paths);
+    if (absolutePaths.isEmpty()) {
+        setLastErrorMessage(QStringLiteral("没有可拖拽的项目。"));
+        return;
+    }
+
+    QList<QUrl> urls;
+    urls.reserve(absolutePaths.size());
+    for (const QString &absolutePath : absolutePaths) {
+        urls.push_back(QUrl::fromLocalFile(absolutePath));
+    }
+
+    auto *drag = new QDrag(this);
+    auto *mimeData = new QMimeData;
+    mimeData->setUrls(urls);
+    mimeData->setText(absolutePaths.join(u'\n'));
+    drag->setMimeData(mimeData);
+
+    const QPixmap pixmap = m_iconProvider.icon(QFileInfo(absolutePaths.constFirst()))
+                                .pixmap(QSize(48, 48));
+    if (!pixmap.isNull()) {
+        drag->setPixmap(pixmap);
+        drag->setHotSpot(QPoint(pixmap.width() / 2, pixmap.height() / 2));
+    }
+
+    setLastErrorMessage({});
+    m_dragInProgress = true;
+    drag->exec(Qt::CopyAction, Qt::CopyAction);
+    m_dragInProgress = false;
+    drag->deleteLater();
+    if (m_refreshAfterDrag) {
+        m_refreshAfterDrag = false;
+        QTimer::singleShot(0, this, &FileBrowserModel::refresh);
+    }
+}
+
+bool FileBrowserModel::copyEntriesToDirectory(const QStringList &paths,
+                                              const QString &targetDirectory)
+{
+    if (paths.isEmpty()) {
+        setLastErrorMessage(QStringLiteral("没有可复制的项目。"));
+        return false;
+    }
+    return transferEntries(paths, targetDirectory, false, true);
+}
+
+bool FileBrowserModel::canCopyEntriesToDirectory(const QStringList &paths,
+                                                 const QString &targetDirectory) const
+{
+    const QString absoluteTargetDirectory = normalizeDirectoryPath(targetDirectory);
+    const QStringList sourcePaths = existingLocalPaths(paths);
+    if (absoluteTargetDirectory.isEmpty() || sourcePaths.isEmpty()) {
+        return false;
+    }
+
+    for (const QString &sourcePath : sourcePaths) {
+        if (directoryContainsTarget(QFileInfo(sourcePath), absoluteTargetDirectory)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool FileBrowserModel::pasteEntries(const QString &targetDirectory, bool move)
+{
     const QStringList sourcePaths = clipboardLocalPaths();
     if (sourcePaths.isEmpty()) {
         setLastErrorMessage(QStringLiteral("剪贴板中没有可粘贴的文件。"));
         return false;
     }
 
-    QStringList completedPaths;
+    return transferEntries(sourcePaths, targetDirectory, move);
+}
+
+bool FileBrowserModel::transferEntries(const QStringList &paths,
+                                       const QString &targetDirectory,
+                                       bool move,
+                                       bool deferRefresh)
+{
+    const QString absoluteTargetDirectory = normalizeDirectoryPath(targetDirectory);
+    if (absoluteTargetDirectory.isEmpty()) {
+        setLastErrorMessage(QStringLiteral("无法%1：目标文件夹无效。")
+                                .arg(move ? QStringLiteral("移动") : QStringLiteral("复制")));
+        setLastOperationPaths({});
+        return false;
+    }
+
+    const QStringList sourcePaths = existingLocalPaths(paths);
+    if (sourcePaths.isEmpty()) {
+        setLastErrorMessage(QStringLiteral("没有可%1的项目。")
+                                .arg(move ? QStringLiteral("移动") : QStringLiteral("复制")));
+        setLastOperationPaths({});
+        return false;
+    }
+
     for (const QString &sourcePath : sourcePaths) {
         const QFileInfo sourceInfo(sourcePath);
-        if (!sourceInfo.exists()) {
-            setLastErrorMessage(QStringLiteral("无法粘贴：源项目已不存在。"));
-            setLastOperationPaths(completedPaths);
-            return false;
-        }
-
         const QString sourceParent = QDir(sourceInfo.absolutePath()).absolutePath();
         if (move && sourceParent == absoluteTargetDirectory) {
             setLastErrorMessage(QStringLiteral("“%1”已经位于此文件夹中。")
                                     .arg(sourceInfo.fileName()));
-            setLastOperationPaths(completedPaths);
+            setLastOperationPaths({});
             return false;
         }
 
-        if (sourceInfo.isDir() && !sourceInfo.isBundle()) {
-            const QString normalizedSource = QDir(sourceInfo.absoluteFilePath()).absolutePath();
-            if (absoluteTargetDirectory == normalizedSource
-                || absoluteTargetDirectory.startsWith(normalizedSource + u'/')) {
-                setLastErrorMessage(QStringLiteral("不能将文件夹粘贴到它自身内部。"));
-                setLastOperationPaths(completedPaths);
-                return false;
-            }
+        if (directoryContainsTarget(sourceInfo, absoluteTargetDirectory)) {
+            setLastErrorMessage(QStringLiteral("不能将文件夹复制或移动到它自身内部。"));
+            setLastOperationPaths({});
+            return false;
+        }
+    }
+
+    QStringList completedPaths;
+    for (const QString &sourcePath : sourcePaths) {
+        const QFileInfo sourceInfo(sourcePath);
+        if (!sourceInfo.exists() && !sourceInfo.isSymLink()) {
+            setLastErrorMessage(QStringLiteral("无法粘贴：源项目已不存在。"));
+            setLastOperationPaths(completedPaths);
+            return false;
         }
 
         const QString destinationPath = uniqueDestinationPath(absoluteTargetDirectory, sourceInfo);
@@ -446,7 +571,15 @@ bool FileBrowserModel::pasteEntries(const QString &targetDirectory, bool move)
                                              sourceInfo.fileName()));
             }
             setLastOperationPaths(completedPaths);
-            rebuildEntries();
+            if (deferRefresh) {
+                if (m_dragInProgress) {
+                    m_refreshAfterDrag = true;
+                } else {
+                    QTimer::singleShot(0, this, [this]() { rebuildEntries(); });
+                }
+            } else {
+                rebuildEntries();
+            }
             return false;
         }
 
@@ -455,7 +588,15 @@ bool FileBrowserModel::pasteEntries(const QString &targetDirectory, bool move)
 
     setLastErrorMessage({});
     setLastOperationPaths(completedPaths);
-    refresh();
+    if (deferRefresh) {
+        if (m_dragInProgress) {
+            m_refreshAfterDrag = true;
+        } else {
+            QTimer::singleShot(0, this, &FileBrowserModel::refresh);
+        }
+    } else {
+        refresh();
+    }
     return true;
 }
 
@@ -887,7 +1028,7 @@ QString FileBrowserModel::uniqueDestinationPath(const QString &targetDirectory,
     const QDir targetDir(targetDirectory);
     const QString originalName = sourceInfo.fileName();
     QString candidatePath = targetDir.absoluteFilePath(originalName);
-    if (!QFileInfo::exists(candidatePath)
+    if (!fileSystemEntryExists(candidatePath)
         && QDir(sourceInfo.absolutePath()).absolutePath() != targetDir.absolutePath()) {
         return candidatePath;
     }
@@ -903,7 +1044,7 @@ QString FileBrowserModel::uniqueDestinationPath(const QString &targetDirectory,
     QString candidateName = baseName + QStringLiteral(" 副本") + extension;
     candidatePath = targetDir.absoluteFilePath(candidateName);
     int duplicateNumber = 2;
-    while (QFileInfo::exists(candidatePath)) {
+    while (fileSystemEntryExists(candidatePath)) {
         candidateName = QStringLiteral("%1 副本 %2%3")
                             .arg(baseName)
                             .arg(duplicateNumber)
@@ -934,27 +1075,69 @@ QStringList FileBrowserModel::clipboardLocalPaths() const
             continue;
         }
         const QString path = QFileInfo(url.toLocalFile()).absoluteFilePath();
-        if (QFileInfo::exists(path) && !paths.contains(path)) {
+        if (fileSystemEntryExists(path) && !paths.contains(path)) {
             paths.push_back(path);
         }
     }
     return paths;
 }
 
-bool FileBrowserModel::copyRecursively(const QString &sourcePath, const QString &destinationPath)
+QStringList FileBrowserModel::existingLocalPaths(const QStringList &paths) const
 {
-    const QFileInfo sourceInfo(sourcePath);
-    if (!sourceInfo.exists()) {
-        setLastErrorMessage(QStringLiteral("无法复制：源项目已不存在。"));
+    QStringList absolutePaths;
+    absolutePaths.reserve(paths.size());
+    for (const QString &path : paths) {
+        const QString absolutePath = localPathFromInput(path);
+        if (absolutePath.isEmpty() || !fileSystemEntryExists(absolutePath)
+            || absolutePaths.contains(absolutePath)) {
+            continue;
+        }
+        absolutePaths.push_back(absolutePath);
+    }
+    return absolutePaths;
+}
+
+bool FileBrowserModel::directoryContainsTarget(const QFileInfo &sourceInfo,
+                                               const QString &targetDirectory) const
+{
+    if (sourceInfo.isSymLink() || !sourceInfo.isDir()) {
         return false;
     }
 
+    QString sourcePath = sourceInfo.canonicalFilePath();
+    if (sourcePath.isEmpty()) {
+        sourcePath = sourceInfo.absoluteFilePath();
+    }
+
+    const QFileInfo targetInfo(targetDirectory);
+    QString targetPath = targetInfo.canonicalFilePath();
+    if (targetPath.isEmpty()) {
+        targetPath = targetInfo.absoluteFilePath();
+    }
+
+    sourcePath = QDir::cleanPath(sourcePath);
+    targetPath = QDir::cleanPath(targetPath);
+    return targetPath == sourcePath || targetPath.startsWith(sourcePath + u'/');
+}
+
+bool FileBrowserModel::copyRecursively(const QString &sourcePath, const QString &destinationPath)
+{
+    const QFileInfo sourceInfo(sourcePath);
     if (sourceInfo.isSymLink()) {
-        if (!QFile::link(sourceInfo.symLinkTarget(), destinationPath)) {
+        std::error_code error;
+        std::filesystem::copy_symlink(nativeFileSystemPath(sourcePath),
+                                      nativeFileSystemPath(destinationPath),
+                                      error);
+        if (error) {
             setLastErrorMessage(QStringLiteral("无法复制链接“%1”。").arg(sourceInfo.fileName()));
             return false;
         }
         return true;
+    }
+
+    if (!sourceInfo.exists()) {
+        setLastErrorMessage(QStringLiteral("无法复制：源项目已不存在。"));
+        return false;
     }
 
     if (!sourceInfo.isDir()) {
@@ -965,7 +1148,7 @@ bool FileBrowserModel::copyRecursively(const QString &sourcePath, const QString 
         return true;
     }
 
-    if (!QDir().mkpath(destinationPath)) {
+    if (!QDir().mkdir(destinationPath)) {
         setLastErrorMessage(QStringLiteral("无法创建文件夹“%1”。").arg(sourceInfo.fileName()));
         return false;
     }
@@ -977,6 +1160,7 @@ bool FileBrowserModel::copyRecursively(const QString &sourcePath, const QString 
     for (const QFileInfo &child : children) {
         const QString childDestination = QDir(destinationPath).absoluteFilePath(child.fileName());
         if (!copyRecursively(child.absoluteFilePath(), childDestination)) {
+            QDir(destinationPath).removeRecursively();
             return false;
         }
     }
@@ -986,10 +1170,13 @@ bool FileBrowserModel::copyRecursively(const QString &sourcePath, const QString 
 bool FileBrowserModel::removeRecursively(const QString &path)
 {
     const QFileInfo info(path);
+    if (info.isSymLink()) {
+        return QFile::remove(path);
+    }
     if (!info.exists()) {
         return true;
     }
-    if (info.isSymLink() || !info.isDir()) {
+    if (!info.isDir()) {
         return QFile::remove(path);
     }
     return QDir(path).removeRecursively();

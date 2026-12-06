@@ -71,11 +71,17 @@ public:
     Q_INVOKABLE bool copyTextToClipboard(const QString &text);
     Q_INVOKABLE bool copyPathToClipboard(const QString &path);
     Q_INVOKABLE bool copyEntriesToClipboard(const QStringList &paths);
+    Q_INVOKABLE bool startCopyDrag(const QStringList &paths);
+    Q_INVOKABLE bool canCopyEntriesToDirectory(const QStringList &paths,
+                                               const QString &targetDirectory) const;
+    Q_INVOKABLE bool copyEntriesToDirectory(const QStringList &paths,
+                                            const QString &targetDirectory);
     Q_INVOKABLE bool pasteEntries(const QString &targetDirectory, bool move = false);
     Q_INVOKABLE bool duplicateEntries(const QStringList &paths);
     Q_INVOKABLE QString selectionSizeText(const QStringList &paths) const;
     Q_INVOKABLE bool quickLook(const QString &path);
     Q_INVOKABLE bool revealInFinder(const QString &path);
+    Q_INVOKABLE bool sendViaAirDrop(const QStringList &paths);
     Q_INVOKABLE QString machineMacAddress() const;
     Q_INVOKABLE bool openTerminalAtPath(const QString &path);
     Q_INVOKABLE bool renameEntry(const QString &path, const QString &newName);
@@ -136,6 +142,9 @@ private:
     QTimer m_directoryPollTimer;
     qint64 m_watchedDirectoryTimestamp = -1;
     QStringList m_lastOperationPaths;
+    bool m_dragPending = false;
+    bool m_dragInProgress = false;
+    bool m_refreshAfterDrag = false;
 
     QString localPathFromInput(const QString &path) const;
     void navigateTo(const QString &path, bool trackHistory);
@@ -145,6 +154,14 @@ private:
                                   const QFileInfo &sourceInfo) const;
     QString humanReadableSize(qint64 bytes) const;
     QStringList clipboardLocalPaths() const;
+    QStringList existingLocalPaths(const QStringList &paths) const;
+    void executeCopyDrag(const QStringList &paths);
+    bool transferEntries(const QStringList &paths,
+                         const QString &targetDirectory,
+                         bool move,
+                         bool deferRefresh = false);
+    bool directoryContainsTarget(const QFileInfo &sourceInfo,
+                                 const QString &targetDirectory) const;
     bool copyRecursively(const QString &sourcePath, const QString &destinationPath);
     bool removeRecursively(const QString &path);
     void clearFilterForNavigation();

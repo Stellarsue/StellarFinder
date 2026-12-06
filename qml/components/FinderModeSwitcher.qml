@@ -7,39 +7,42 @@ Control {
     id: control
 
     property string currentMode: "list"
+    property bool embedded: false
+    property int iconSize: 16
+    property string iconWeight: "regular"
     property var items: [
-        { mode: "grid", symbol: "square.grid.2x2" },
-        { mode: "list", symbol: "list.bullet" },
-        { mode: "columns", symbol: "rectangle.split.3x1" },
-        { mode: "gallery", symbol: "rectangle.grid.1x2" }
+        { mode: "grid", symbol: "square.grid.2x2", title: "图标" },
+        { mode: "list", symbol: "list.bullet", title: "列表" },
+        { mode: "columns", symbol: "rectangle.split.3x1", title: "分栏" },
+        { mode: "gallery", symbol: "rectangle.stack", title: "画廊" }
     ]
     property color backgroundColor: Qt.rgba(control.palette.buttonText.r,
                                             control.palette.buttonText.g,
                                             control.palette.buttonText.b,
-                                            0.075)
+                                            0.055)
     property color borderColor: Qt.rgba(control.palette.buttonText.r,
                                         control.palette.buttonText.g,
                                         control.palette.buttonText.b,
-                                        0.12)
+                                        0.10)
     property color selectionColor: control.palette.button
     property color selectionBorderColor: Qt.rgba(control.palette.buttonText.r,
                                                  control.palette.buttonText.g,
                                                  control.palette.buttonText.b,
-                                                 0.16)
+                                                 0.14)
     property color iconColor: Qt.rgba(control.palette.buttonText.r,
                                       control.palette.buttonText.g,
                                       control.palette.buttonText.b,
-                                      0.66)
+                                      0.64)
     property color activeIconColor: control.palette.buttonText
     property color separatorColor: Qt.rgba(control.palette.buttonText.r,
                                            control.palette.buttonText.g,
                                            control.palette.buttonText.b,
-                                           0.14)
+                                           0.10)
 
     signal modeChosen(string mode)
 
-    implicitWidth: 124
-    implicitHeight: 28
+    implicitWidth: 122
+    implicitHeight: 30
     padding: 0
 
     function indexForMode(mode) {
@@ -54,9 +57,10 @@ Control {
     readonly property real segmentWidth: width / Math.max(1, items.length)
 
     background: Rectangle {
-        radius: 7
-        color: control.backgroundColor
-        border.color: control.borderColor
+        radius: control.embedded ? 0 : 10
+        color: control.embedded ? "transparent" : control.backgroundColor
+        border.width: control.embedded ? 0 : 1
+        border.color: control.embedded ? "transparent" : control.borderColor
     }
 
     contentItem: Item {
@@ -68,13 +72,13 @@ Control {
             y: 2
             width: control.segmentWidth - 4
             height: parent.height - 4
-            radius: 5
+            radius: 8
             color: control.selectionColor
             border.color: control.selectionBorderColor
 
             Behavior on x {
                 NumberAnimation {
-                    duration: 150
+                    duration: 120
                     easing.type: Easing.OutCubic
                 }
             }
@@ -113,7 +117,7 @@ Control {
                     visible: segment.index > 0 && !segment.selected
                              && control.currentIndex !== segment.index - 1
                     width: 1
-                    height: 12
+                    height: 13
                     radius: 1
                     x: 0
                     anchors.verticalCenter: parent.verticalCenter
@@ -122,10 +126,10 @@ Control {
 
                 MacSymbolIcon {
                     anchors.centerIn: parent
-                    width: 14
-                    height: 14
-                    pointSize: 14
-                    weight: "medium"
+                    width: control.iconSize
+                    height: control.iconSize
+                    pointSize: control.iconSize
+                    weight: control.iconWeight
                     symbolName: segment.modelData.symbol
                     tintColor: segment.selected ? control.activeIconColor : control.iconColor
                 }
@@ -134,10 +138,16 @@ Control {
                     id: hitArea
                     anchors.fill: parent
                     hoverEnabled: true
+                    Accessible.role: Accessible.Button
+                    Accessible.name: segment.modelData.title + "视图"
                     onClicked: {
                         if (control.currentMode !== segment.modelData.mode)
                             control.modeChosen(segment.modelData.mode)
                     }
+
+                    ToolTip.visible: containsMouse
+                    ToolTip.text: segment.modelData.title + "视图"
+                    ToolTip.delay: 500
                 }
             }
         }

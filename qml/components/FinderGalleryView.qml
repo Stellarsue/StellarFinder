@@ -19,10 +19,14 @@ FocusScope {
     property color accentColor: "#0A84FF"
     property color selectionColor: Qt.rgba(accentColor.r, accentColor.g, accentColor.b, 0.15)
     property color hoverColor: Qt.rgba(primaryTextColor.r, primaryTextColor.g, primaryTextColor.b, 0.06)
+    property var dropValidator: null
+    property var dropHandler: null
 
     signal entryClicked(int index, string path, var modifiers)
     signal entryDoubleClicked(int index)
     signal entryContextRequested(int index, string path, string name, bool isDir)
+    signal entryDragRequested(int index, string path)
+    signal entriesDropped(var urls, string targetPath)
     signal backgroundContextRequested()
     signal moveRequested(int delta, bool extendSelection)
 
@@ -51,8 +55,19 @@ FocusScope {
 
     function isContextMenuTrigger(mouse) {
         return mouse.button === Qt.RightButton
-               || (mouse.button === Qt.LeftButton
-                   && (mouse.modifiers & Qt.ControlModifier))
+               || (Qt.platform.os === "osx" && mouse.button === Qt.LeftButton
+                   && (mouse.modifiers & Qt.MetaModifier) !== 0)
+    }
+
+    function canAcceptDrop(urls, targetPath) {
+        return !root.dropValidator || root.dropValidator(urls, targetPath)
+    }
+
+    function handleDrop(urls, targetPath) {
+        if (root.dropHandler)
+            return root.dropHandler(urls, targetPath)
+        root.entriesDropped(urls, targetPath)
+        return true
     }
 
     function handleClick(index, path, name, isDir, mouse) {
@@ -79,7 +94,8 @@ FocusScope {
 
     Keys.priority: Keys.BeforeItem
     Keys.onPressed: event => {
-        if (event.key !== Qt.Key_Left && event.key !== Qt.Key_Right)
+        if (event.key !== Qt.Key_Left && event.key !== Qt.Key_Right
+                || (event.modifiers & ~Qt.ShiftModifier) !== 0)
             return
 
         const delta = event.key === Qt.Key_Left ? -1 : 1
@@ -154,13 +170,16 @@ FocusScope {
                             Layout.preferredHeight: previewDelegate.previewExtent
                             Layout.alignment: Qt.AlignHCenter
                             radius: 0
-                            color: "transparent"
-                            border.color: "transparent"
+                            color: previewDelegate.isDir && previewDropArea.containsDrag
+                                   ? root.selectionColor : "transparent"
+                            border.width: previewDelegate.isDir && previewDropArea.containsDrag ? 2 : 0
+                            border.color: previewDelegate.isDir && previewDropArea.containsDrag
+                                          ? root.accentColor : "transparent"
 
                             Image {
                                 anchors.centerIn: parent
-                                width: parent.width * 0.72
-                                height: parent.height * 0.72
+                                width: parent.width * 0.78
+                                height: parent.height * 0.78
                                 source: previewDelegate.iconSource
                                 sourceSize.width: Math.round(width)
                                 sourceSize.height: Math.round(height)
@@ -268,11 +287,53 @@ FocusScope {
                                                             mouse)
                         onDoubleClicked: mouse => {
                             if (mouse.button === Qt.LeftButton
-                                    && !(mouse.modifiers & Qt.ControlModifier))
+                                    && !root.isContextMenuTrigger(mouse))
                                 root.entryDoubleClicked(previewDelegate.index)
                         }
                     }
+
+                    DragHandler {
+                        target: null
+                        acceptedButtons: Qt.LeftButton
+                        onActiveChanged: {
+                            if (active)
+                                root.entryDragRequested(previewDelegate.index, previewDelegate.path)
+                        }
+                    }
+
+                    DropArea {
+                        id: previewDropArea
+                        anchors.fill: parent
+                        enabled: previewDelegate.isDir
+
+                        onEntered: drag => {
+                            if ((drag.supportedActions & Qt.CopyAction)
+                                    && drag.hasUrls
+                                    && root.canAcceptDrop(drag.urls, previewDelegate.path))
+                                drag.accept(Qt.CopyAction)
+                            else
+                                drag.accepted = false
+                        }
+                        onDropped: drop => {
+                            if (!(drop.supportedActions & Qt.CopyAction) || !drop.hasUrls) {
+                                drop.accepted = false
+                                return
+                            }
+                            if (!root.handleDrop(drop.urls, previewDelegate.path)) {
+                                drop.accepted = false
+                                return
+                            }
+                            drop.accept(Qt.CopyAction)
+                        }
+                    }
                 }
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                visible: !root.hasCurrentEntry
+                acceptedButtons: Qt.RightButton
+                onClicked: root.backgroundContextRequested()
             }
 
             Column {
@@ -315,59 +376,6 @@ FocusScope {
                     horizontalAlignment: Text.AlignHCenter
                 }
 
-                MouseArea {
-                    anchors.fill: parent
-                    acceptedButtons: Qt.RightButton
-                    onClicked: root.backgroundContextRequested()
-                }
-            }
-
-            Column {
-                anchors.centerIn: parent
-                width: Math.min(parent.width - 48, 440)
-                spacing: 12
-                visible: !root.hasEntries
-
-                Rectangle {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: 76
-                    height: 76
-                    radius: 22
-                    color: root.hoverColor
-                    border.color: "transparent"
-
-                    MacSymbolIcon {
-                        anchors.centerIn: parent
-                        width: 30
-                        height: 30
-                        pointSize: 30
-                        symbolName: "folder"
-                        tintColor: root.tertiaryTextColor
-                    }
-                }
-
-                Label {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    text: "此画廊中没有项目"
-                    color: root.primaryTextColor
-                    font.pixelSize: 16
-                    font.weight: Font.Medium
-                }
-
-                Label {
-                    width: parent.width
-                    text: "当前文件夹为空，或没有符合筛选条件的项目。"
-                    color: root.secondaryTextColor
-                    font.pixelSize: 12
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    acceptedButtons: Qt.RightButton
-                    onClicked: root.backgroundContextRequested()
-                }
             }
         }
 
@@ -376,6 +384,7 @@ FocusScope {
 
             Layout.fillWidth: true
             Layout.preferredHeight: 112
+            visible: root.hasEntries
             color: root.chromeColor
 
             Rectangle {
@@ -424,15 +433,19 @@ FocusScope {
 
                     readonly property bool selected: root.pathIsSelected(path)
                     readonly property bool current: root.currentIndex === index
+                    readonly property bool dropHovered: isDir && thumbnailDropArea.containsDrag
 
                     Rectangle {
                         anchors.fill: parent
                         anchors.margins: 2
                         radius: 7
-                        color: thumbnailDelegate.selected ? root.selectionColor
-                                                          : (thumbnailMouse.containsMouse ? root.hoverColor : "transparent")
-                        border.width: thumbnailDelegate.current ? 2 : (thumbnailDelegate.selected ? 1 : 0)
-                        border.color: thumbnailDelegate.current ? root.accentColor : "transparent"
+                        color: thumbnailDelegate.dropHovered || thumbnailDelegate.selected
+                               ? root.selectionColor
+                               : (thumbnailMouse.containsMouse ? root.hoverColor : "transparent")
+                        border.width: thumbnailDelegate.dropHovered || thumbnailDelegate.current
+                                      ? 2 : (thumbnailDelegate.selected ? 1 : 0)
+                        border.color: thumbnailDelegate.dropHovered || thumbnailDelegate.current
+                                      ? root.accentColor : "transparent"
                     }
 
                     Column {
@@ -442,19 +455,19 @@ FocusScope {
 
                         Rectangle {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            width: 58
-                            height: 58
+                            width: 64
+                            height: 64
                             radius: 12
                             color: "transparent"
                             border.color: "transparent"
 
                             Image {
                                 anchors.centerIn: parent
-                                width: 40
-                                height: 40
+                                width: 48
+                                height: 48
                                 source: thumbnailDelegate.iconSource
-                                sourceSize.width: 40
-                                sourceSize.height: 40
+                                sourceSize.width: 48
+                                sourceSize.height: 48
                                 fillMode: Image.PreserveAspectFit
                                 asynchronous: true
                                 smooth: true
@@ -484,8 +497,43 @@ FocusScope {
                                                             mouse)
                         onDoubleClicked: mouse => {
                             if (mouse.button === Qt.LeftButton
-                                    && !(mouse.modifiers & Qt.ControlModifier))
+                                    && !root.isContextMenuTrigger(mouse))
                                 root.entryDoubleClicked(thumbnailDelegate.index)
+                        }
+                    }
+
+                    DragHandler {
+                        target: null
+                        acceptedButtons: Qt.LeftButton
+                        onActiveChanged: {
+                            if (active)
+                                root.entryDragRequested(thumbnailDelegate.index, thumbnailDelegate.path)
+                        }
+                    }
+
+                    DropArea {
+                        id: thumbnailDropArea
+                        anchors.fill: parent
+                        enabled: thumbnailDelegate.isDir
+
+                        onEntered: drag => {
+                            if ((drag.supportedActions & Qt.CopyAction)
+                                    && drag.hasUrls
+                                    && root.canAcceptDrop(drag.urls, thumbnailDelegate.path))
+                                drag.accept(Qt.CopyAction)
+                            else
+                                drag.accepted = false
+                        }
+                        onDropped: drop => {
+                            if (!(drop.supportedActions & Qt.CopyAction) || !drop.hasUrls) {
+                                drop.accepted = false
+                                return
+                            }
+                            if (!root.handleDrop(drop.urls, thumbnailDelegate.path)) {
+                                drop.accepted = false
+                                return
+                            }
+                            drop.accept(Qt.CopyAction)
                         }
                     }
                 }

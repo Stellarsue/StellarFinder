@@ -19,8 +19,8 @@ ApplicationWindow {
            : (window.smartModeActive ? window.smartSelectionTitle() : fileBrowser.currentFolderName)
     color: palette.window
     // ApplicationWindow headers are stacked above the content item. Reserve the
-    // custom title toolbar explicitly so the first file row never renders under it.
-    topPadding: titleToolbar.height
+    // custom title toolbar and any in-window menu bar so content stays below both.
+    topPadding: titleToolbar.y + titleToolbar.height
     leftPadding: 0
     rightPadding: 0
     bottomPadding: 0
@@ -56,10 +56,19 @@ ApplicationWindow {
 
     property int selectedIndex: -1
     property var selectedPaths: []
-    property int selectionAnchorIndex: -1
+    property string selectionAnchorPath: ""
+    property string selectionLeadPath: ""
     property string viewMode: "list"
     property string sidebarMode: "regular"
     property string smartSidebarSelection: "overviewDashboard"
+    property int everythingSearchFocusRequest: 0
+    property string everythingSearchQuery: ""
+    property string everythingSearchCategory: "all"
+    property string everythingSearchSortKey: "relevance"
+    property string everythingSearchSource: "index"
+    property string semanticSearchDraft: ""
+    property string localFileSearchDraft: ""
+    property string localFileSearchSort: "relevance"
     property bool settingsPageActive: false
     property string settingsSelection: "general"
     property real sidebarWidth: 220
@@ -73,31 +82,41 @@ ApplicationWindow {
                                               : Math.max(76, SafeArea.margins.left + 12))
                                            : Math.max(12, SafeArea.margins.left + 12)
     property color accentColor: palette.highlight
+    readonly property color navigationTint: darkAppearance ? "#69B6FF" : "#0068CD"
     property color successColor: darkAppearance ? "#30D158" : "#248A3D"
     property color dangerColor: darkAppearance ? "#FF453A" : "#D70015"
     property color accentFill: withAlpha(accentColor, darkAppearance ? 0.30 : 0.15)
     property color accentBorder: "transparent"
-    property color separatorColor: withAlpha(palette.windowText, darkAppearance ? 0.22 : 0.16)
+    property color separatorColor: withAlpha(palette.windowText, darkAppearance ? 0.16 : 0.10)
     property color hoverColor: withAlpha(palette.windowText, darkAppearance ? 0.12 : 0.055)
     property color textPrimary: palette.windowText
     property color textSecondary: withAlpha(palette.windowText, 0.66)
     property color textTertiary: withAlpha(palette.windowText, 0.45)
-    property color chromeFill: palette.window
-    property color sidebarFill: palette.window
-    property color sidebarSelectedFill: withAlpha(accentColor, darkAppearance ? 0.34 : 0.16)
+    property color chromeFill: darkAppearance ? "#1C1C1E" : "#FAFAFC"
+    property color sidebarFill: darkAppearance ? "#242426" : "#F2F2F7"
+    readonly property color navigationSelectionFill: withAlpha(navigationTint, darkAppearance ? 0.22 : 0.12)
     property color contentFill: palette.base
     property color surfaceFill: darkAppearance ? Qt.lighter(palette.window, 1.08) : palette.base
     property color surfaceBorder: withAlpha(palette.windowText, darkAppearance ? 0.20 : 0.13)
     property color subtleFill: withAlpha(palette.windowText, darkAppearance ? 0.10 : 0.035)
     property color warningColor: darkAppearance ? "#FFD60A" : "#9A6700"
-    property color fileSelectionFill: active ? accentColor : withAlpha(palette.windowText, 0.16)
-    property color fileSelectionText: active ? palette.highlightedText : textPrimary
-    property color fileSelectionSecondaryText: active ? withAlpha(palette.highlightedText, 0.82) : textSecondary
+    property color fileSelectionFill: active ? navigationSelectionFill : withAlpha(textPrimary, 0.10)
+    property color fileSelectionText: active ? navigationTint : textPrimary
     property string contextEntryPath: ""
     property string contextEntryName: ""
     property bool contextEntryIsDir: false
     property string contextMenuParentPath: ""
     readonly property bool smartModeActive: sidebarMode === "smart"
+    readonly property bool everythingSearchActive: smartModeActive && smartSidebarSelection === "everythingSearch"
+    readonly property bool localSearchActive: smartModeActive
+                                              && (smartSidebarSelection === "semanticSearch"
+                                                  || smartSidebarSelection === "fileSearch")
+    readonly property bool storageCleanupActive: smartModeActive && smartSidebarSelection === "storageCleanup"
+    readonly property var activeStorageCleanupPage: storageCleanupActive && !settingsPageActive && workspaceLoader.item
+                                                    ? workspaceLoader.item.storageCleanupPage || null : null
+    readonly property bool storageCleanupCommandsEnabled: !!activeStorageCleanupPage
+                                                          && activeStorageCleanupPage.listCommandsEnabled
+                                                          && !operationErrorDialog.opened && !startupAuthorizationDialog.opened
     readonly property string localDebugDeveloperMacAddress: "AC:DE:48:00:11:22"
     property bool localMacDeveloperMode: false
     readonly property bool developerMode: (typeof developerModeEnabled !== "undefined"
@@ -119,9 +138,16 @@ ApplicationWindow {
     property bool licenseDeleteSuccess: false
     readonly property int selectedCount: selectedPaths.length
     readonly property string selectedSizeText: fileBrowser.selectionSizeText(selectedPaths)
+    readonly property bool compactBrowser: contentPane.width < 640
+    readonly property int modifiedColumnWidth: compactBrowser ? 132 : 154
+    readonly property int sizeColumnWidth: compactBrowser ? 64 : 82
+    readonly property int kindColumnWidth: compactBrowser ? 100 : 130
     readonly property bool browserCommandsEnabled: !smartModeActive && !settingsPageActive
                                                     && !renameDialog.opened && !newFolderDialog.opened
+                                                    && !goToFolderDialog.opened
                                                     && !operationErrorDialog.opened && !startupAuthorizationDialog.opened
+    readonly property bool browserTextInputActive: searchField.activeFocus
+                                                   || (!smartModeActive && breadcrumbBar.editing)
 
     Settings {
         id: appPreferences
@@ -152,7 +178,11 @@ ApplicationWindow {
         if (appPreferences.rememberLastMode)
             appPreferences.startupSidebarMode = sidebarMode
 
-        if (smartModeActive && appPreferences.autoStartSmartScan
+        if (smartModeActive)
+            breadcrumbBar.cancelEditing()
+
+        if (smartModeActive && smartSidebarSelection !== "storageCleanup"
+                && smartSidebarSelection !== "everythingSearch" && appPreferences.autoStartSmartScan
                 && !smartIndexManager.scanning && !smartIndexManager.indexing
                 && !smartIndexManager.hasScanResults)
             smartIndexManager.startScan(fileBrowser.currentPath)
@@ -165,18 +195,18 @@ ApplicationWindow {
 
     onSidebarWidthChanged: appPreferences.preferredSidebarWidth = sidebarWidth
     onSidebarVisibleChanged: appPreferences.sidebarVisible = sidebarVisible
+    onSelectionLeadPathChanged: columnBrowser.setCurrentEntryPreview(selectionLeadPath)
 
     onSmartSidebarSelectionChanged: {
         if (smartSidebarSelection === "relationGraph")
             smartIndexManager.refreshRelationGraph(fileBrowser.currentPath)
-        else if (smartSidebarSelection === "semanticSearch"
-                 && smartIndexManager.semanticQuery.length > 0)
-            smartIndexManager.searchSemantic(smartIndexManager.semanticQuery)
     }
 
     onSettingsPageActiveChanged: {
-        if (settingsPageActive)
+        if (settingsPageActive) {
+            breadcrumbBar.cancelEditing()
             ensureSettingsSelectionVisible()
+        }
     }
 
     onDeveloperModeChanged: ensureSettingsSelectionVisible()
@@ -188,6 +218,12 @@ ApplicationWindow {
             if (window.smartModeActive && window.smartSidebarSelection === "relationGraph")
                 smartIndexManager.refreshRelationGraph(fileBrowser.currentPath)
         }
+    }
+
+    Binding {
+        target: columnBrowser
+        property: "active"
+        value: !window.smartModeActive && !window.settingsPageActive && window.viewMode === "columns"
     }
 
     Connections {
@@ -223,7 +259,8 @@ ApplicationWindow {
 
     function isContextMenuTrigger(mouse) {
         return mouse.button === Qt.RightButton
-               || (mouse.button === Qt.LeftButton && (mouse.modifiers & Qt.ControlModifier))
+               || (Qt.platform.os === "osx" && mouse.button === Qt.LeftButton
+                   && (mouse.modifiers & Qt.MetaModifier) !== 0)
     }
 
     function popupMenuAt(menu) {
@@ -263,6 +300,10 @@ ApplicationWindow {
         switch (smartSidebarSelection) {
         case "overviewFiles":
             return "整理建议"
+        case "storageCleanup":
+            return "空间优化"
+        case "everythingSearch":
+            return "全盘快搜"
         case "fileSearch":
             return "文件快搜"
         case "semanticSearch":
@@ -278,12 +319,14 @@ ApplicationWindow {
         switch (smartSidebarSelection) {
         case "overviewFiles":
             return "把重复文件、大文件和混乱命名变成可执行的整理清单。"
+        case "everythingSearch":
+            return "打开即可浏览已有索引，也可切换到 Spotlight 搜索整台电脑。"
         case "fileSearch":
             return "在本地文件清单中按名称快速定位，不读取或上传文件内容。"
         case "semanticSearch":
             return "用时间、名称、路径和正文线索描述你记得的内容。"
         case "relationGraph":
-            return "从当前目录出发，看清主要子目录、文件类型和最近材料。"
+            return "从当前目录探索本机文件知识图谱：文件夹、文件、类型与相同内容的关系。"
         default:
             return "找得到、看得懂、可整理；所有分析都只在本机完成。"
         }
@@ -675,28 +718,6 @@ ApplicationWindow {
         ]
     }
 
-    function semanticFeatureCards() {
-        return [
-            { title: "全盘索引", detail: "遍历本机目录，建立文件、目录、时间、体积、格式和项目归属索引。" },
-            { title: "文件内容提取", detail: "抽取 PDF、Office、Markdown、邮件、字幕、图片 OCR 等文本内容。" },
-            { title: "智能标签分类", detail: "自动打上客户、主题、阶段、资料类型、敏感级别和归档状态标签。" },
-            { title: "语义搜索", detail: "支持用自然语言搜索，例如“去年给某客户的报价和合同”。" },
-            { title: "项目自动聚合", detail: "把分散在不同目录的相关资料按主题、客户或项目自动归并。" },
-            { title: "重复 / 近重复发现", detail: "区分精确重复与语义近似材料，帮助瘦身资料库。" },
-            { title: "资料总览仪表盘", detail: "持续展示资料规模、热点主题、关键缺口和清理收益。" }
-        ]
-    }
-
-    function semanticQueryChips() {
-        return [
-            "最近 7 天修改的文件",
-            "过去 30 天的客户资料",
-            "合同 报价",
-            "会议纪要",
-            "final 副本"
-        ]
-    }
-
     function relationQuestionCards() {
         return [
             { title: "这个文件跟什么有关？", detail: "围绕文件节点向外扩展到客户、人物、主题、合同、报价、会议纪要等关联对象。" },
@@ -725,10 +746,6 @@ ApplicationWindow {
         ]
     }
 
-    function hasCommandModifier(modifiers) {
-        return (modifiers & Qt.MetaModifier) !== 0 || (modifiers & Qt.ControlModifier) !== 0
-    }
-
     function isPathSelected(path) {
         return path && selectedPaths.indexOf(path) >= 0
     }
@@ -736,7 +753,13 @@ ApplicationWindow {
     function clearSelection() {
         selectedPaths = []
         selectedIndex = -1
-        selectionAnchorIndex = -1
+        selectionAnchorPath = ""
+        selectionLeadPath = ""
+    }
+
+    function setSelectionLead(index, path) {
+        selectedIndex = index
+        selectionLeadPath = path
     }
 
     function setSingleSelection(index, path) {
@@ -745,19 +768,21 @@ ApplicationWindow {
             return
         }
         selectedPaths = [path]
-        selectedIndex = index
-        selectionAnchorIndex = index
+        setSelectionLead(index, path)
+        selectionAnchorPath = path
     }
 
     function selectEntry(index, path, modifiers) {
         if (index < 0 || !path || path.length === 0)
             return
 
-        const extend = (modifiers & Qt.ShiftModifier) !== 0 && selectionAnchorIndex >= 0
-        const additive = hasCommandModifier(modifiers)
-        if (extend) {
-            const start = Math.min(selectionAnchorIndex, index)
-            const end = Math.max(selectionAnchorIndex, index)
+        const anchorIndex = (modifiers & Qt.ShiftModifier) !== 0
+                            ? fileBrowser.indexForPath(selectionAnchorPath) : -1
+        // Qt maps ControlModifier to the Command key on macOS.
+        const additive = (modifiers & Qt.ControlModifier) !== 0
+        if (anchorIndex >= 0) {
+            const start = Math.min(anchorIndex, index)
+            const end = Math.max(anchorIndex, index)
             const next = additive ? selectedPaths.slice() : []
             for (let itemIndex = start; itemIndex <= end; ++itemIndex) {
                 const itemPath = fileBrowser.pathAt(itemIndex)
@@ -765,7 +790,7 @@ ApplicationWindow {
                     next.push(itemPath)
             }
             selectedPaths = next
-            selectedIndex = index
+            setSelectionLead(index, path)
             return
         }
 
@@ -777,10 +802,9 @@ ApplicationWindow {
             else
                 next.push(path)
             selectedPaths = next
-            selectedIndex = next.indexOf(path) >= 0
-                            ? index
-                            : (next.length > 0 ? fileBrowser.indexForPath(next[next.length - 1]) : -1)
-            selectionAnchorIndex = selectedIndex
+            const lead = existingIndex < 0 ? path : (next[next.length - 1] || "")
+            setSelectionLead(lead === path ? index : fileBrowser.indexForPath(lead), lead)
+            selectionAnchorPath = lead
             return
         }
 
@@ -791,7 +815,7 @@ ApplicationWindow {
         if (!isPathSelected(path))
             setSingleSelection(index, path)
         else
-            selectedIndex = index
+            setSelectionLead(index, path)
     }
 
     function ensureSelectionValid() {
@@ -806,9 +830,10 @@ ApplicationWindow {
             return
         }
         selectedPaths = next
-        if (!isPathSelected(fileBrowser.pathAt(selectedIndex)))
-            selectedIndex = fileBrowser.indexForPath(next[next.length - 1])
-        selectionAnchorIndex = Math.max(0, selectedIndex)
+        const lead = next.includes(selectionLeadPath) ? selectionLeadPath : next[next.length - 1]
+        setSelectionLead(fileBrowser.indexForPath(lead), lead)
+        if (!next.includes(selectionAnchorPath))
+            selectionAnchorPath = lead
     }
 
     function selectAllEntries() {
@@ -819,15 +844,17 @@ ApplicationWindow {
                 next.push(path)
         }
         selectedPaths = next
-        selectedIndex = next.length > 0 ? next.length - 1 : -1
-        selectionAnchorIndex = selectedIndex
+        const lead = next[next.length - 1] || ""
+        setSelectionLead(fileBrowser.indexForPath(lead), lead)
+        selectionAnchorPath = lead
     }
 
     function moveSelection(delta, extendSelection) {
         if (fileBrowser.itemCount <= 0)
             return
-        const start = selectedIndex >= 0 ? selectedIndex : (delta < 0 ? fileBrowser.itemCount : -1)
-        const nextIndex = Math.max(0, Math.min(fileBrowser.itemCount - 1, start + delta))
+        const nextIndex = selectedIndex >= 0
+                          ? Math.max(0, Math.min(fileBrowser.itemCount - 1, selectedIndex + delta))
+                          : (delta < 0 ? fileBrowser.itemCount - 1 : 0)
         selectEntry(nextIndex,
                     fileBrowser.pathAt(nextIndex),
                     extendSelection ? Qt.ShiftModifier : Qt.NoModifier)
@@ -860,6 +887,42 @@ ApplicationWindow {
             runFileAction(fileBrowser.copyEntriesToClipboard(selectedPaths))
     }
 
+    function beginEntryDrag(index, path) {
+        if (!path || path.length === 0)
+            return
+
+        let dragPaths = [path]
+        if (!isPathSelected(path)) {
+            if (index >= 0)
+                setSingleSelection(index, path)
+        } else {
+            dragPaths = selectedPaths.slice()
+        }
+
+        if (!fileBrowser.startCopyDrag(dragPaths))
+            showOperationError(fileBrowser.lastErrorMessage || "无法开始拖拽。")
+    }
+
+    function pathsFromDropUrls(urls) {
+        const paths = []
+        for (let index = 0; urls && index < urls.length; ++index) {
+            const path = String(urls[index])
+            if (path.length > 0 && paths.indexOf(path) < 0)
+                paths.push(path)
+        }
+        return paths
+    }
+
+    function canCopyDroppedUrls(urls, targetDirectory) {
+        return fileBrowser.canCopyEntriesToDirectory(pathsFromDropUrls(urls), targetDirectory)
+    }
+
+    function copyDroppedUrls(urls, targetDirectory) {
+        const paths = pathsFromDropUrls(urls)
+        const copied = runFileAction(fileBrowser.copyEntriesToDirectory(paths, targetDirectory))
+        return copied
+    }
+
     function copySelectedPaths() {
         if (selectedCount > 0)
             runFileAction(fileBrowser.copyTextToClipboard(selectedPaths.join("\n")))
@@ -877,8 +940,9 @@ ApplicationWindow {
             return
         }
         selectedPaths = visiblePaths
-        selectedIndex = fileBrowser.indexForPath(visiblePaths[visiblePaths.length - 1])
-        selectionAnchorIndex = selectedIndex
+        const lead = visiblePaths[visiblePaths.length - 1]
+        setSelectionLead(fileBrowser.indexForPath(lead), lead)
+        selectionAnchorPath = lead
     }
 
     function pasteClipboard(moveItems, targetPath) {
@@ -897,6 +961,11 @@ ApplicationWindow {
             runFileAction(fileBrowser.revealInFinder(selectedPaths[0]))
     }
 
+    function sendViaAirDrop(paths) {
+        // Let the native context menu close before opening the sharing sheet.
+        Qt.callLater(() => window.runFileAction(fileBrowser.sendViaAirDrop(paths)))
+    }
+
     function renameSelected() {
         if (selectedCount === 1)
             requestRename(selectedPaths[0], selectedName())
@@ -911,13 +980,40 @@ ApplicationWindow {
     }
 
     function clearSearchOrSelection() {
-        if (searchField.text.length > 0) {
-            searchDebounce.stop()
-            searchField.text = ""
-            fileBrowser.filterText = ""
-        } else {
+        if (searchField.text.length > 0 || fileBrowser.filterText.length > 0)
+            clearFolderSearch()
+        else
             clearSelection()
-        }
+    }
+
+    function applyFolderSearch() {
+        searchDebounce.stop()
+        fileBrowser.filterText = searchField.text.trim()
+    }
+
+    function clearFolderSearch() {
+        searchDebounce.stop()
+        searchField.clear()
+        fileBrowser.filterText = ""
+    }
+
+    function openEverythingSearch(query) {
+        everythingSearchQuery = query
+        settingsPageActive = false
+        smartSidebarSelection = "everythingSearch"
+        sidebarMode = "smart"
+        ++everythingSearchFocusRequest
+    }
+
+    function openSemanticSearch(query) {
+        semanticSearchDraft = query
+        smartSidebarSelection = "semanticSearch"
+        smartIndexManager.searchSemanticInBackground(query)
+    }
+
+    function focusFileView() {
+        if (workspaceLoader.item && !smartModeActive && !settingsPageActive)
+            workspaceLoader.item.focusFiles()
     }
 
     function sortTitle(field) {
@@ -986,13 +1082,13 @@ ApplicationWindow {
         id: searchDebounce
         interval: 160
         repeat: false
-        onTriggered: fileBrowser.filterText = searchField.text
+        onTriggered: window.applyFolderSearch()
     }
 
     Action {
         id: newFolderAction
         text: "新建文件夹"
-        shortcut: Qt.platform.os === "osx" ? "Meta+Shift+N" : "Ctrl+Shift+N"
+        shortcut: "Ctrl+Shift+N"
         enabled: window.browserCommandsEnabled
         onTriggered: window.requestNewFolder(fileBrowser.currentPath)
     }
@@ -1001,7 +1097,7 @@ ApplicationWindow {
         id: openAction
         text: "打开"
         shortcut: StandardKey.Open
-        enabled: window.browserCommandsEnabled && !searchField.activeFocus && window.selectedCount === 1
+        enabled: window.browserCommandsEnabled && !window.browserTextInputActive && window.selectedCount === 1
         onTriggered: window.openSelected()
     }
 
@@ -1009,7 +1105,7 @@ ApplicationWindow {
         id: quickLookAction
         text: "快速查看"
         shortcut: "Space"
-        enabled: window.browserCommandsEnabled && !searchField.activeFocus && window.selectedCount > 0
+        enabled: window.browserCommandsEnabled && !window.browserTextInputActive && window.selectedCount > 0
         onTriggered: window.quickLookSelected()
     }
 
@@ -1017,7 +1113,7 @@ ApplicationWindow {
         id: renameAction
         text: "重命名…"
         shortcut: "Return"
-        enabled: window.browserCommandsEnabled && !searchField.activeFocus && window.selectedCount === 1
+        enabled: window.browserCommandsEnabled && !window.browserTextInputActive && window.selectedCount === 1
         onTriggered: window.renameSelected()
     }
 
@@ -1025,7 +1121,7 @@ ApplicationWindow {
         id: copyAction
         text: "复制"
         shortcut: StandardKey.Copy
-        enabled: window.browserCommandsEnabled && !searchField.activeFocus && window.selectedCount > 0
+        enabled: window.browserCommandsEnabled && !window.browserTextInputActive && window.selectedCount > 0
         onTriggered: window.copySelected()
     }
 
@@ -1033,23 +1129,23 @@ ApplicationWindow {
         id: pasteAction
         text: "粘贴项目"
         shortcut: StandardKey.Paste
-        enabled: window.browserCommandsEnabled && !searchField.activeFocus && fileBrowser.canPaste
+        enabled: window.browserCommandsEnabled && !window.browserTextInputActive && fileBrowser.canPaste
         onTriggered: window.pasteClipboard(false)
     }
 
     Action {
         id: movePasteAction
         text: "将项目移到这里"
-        shortcut: Qt.platform.os === "osx" ? "Meta+Alt+V" : "Ctrl+Shift+V"
-        enabled: window.browserCommandsEnabled && !searchField.activeFocus && fileBrowser.canPaste
+        shortcut: Qt.platform.os === "osx" ? "Ctrl+Alt+V" : "Ctrl+Shift+V"
+        enabled: window.browserCommandsEnabled && !window.browserTextInputActive && fileBrowser.canPaste
         onTriggered: window.pasteClipboard(true)
     }
 
     Action {
         id: duplicateAction
         text: window.selectedCount > 1 ? ("制作 " + window.selectedCount + " 个副本") : "制作副本"
-        shortcut: Qt.platform.os === "osx" ? "Meta+D" : "Ctrl+D"
-        enabled: window.browserCommandsEnabled && !searchField.activeFocus && window.selectedCount > 0
+        shortcut: "Ctrl+D"
+        enabled: window.browserCommandsEnabled && !window.browserTextInputActive && window.selectedCount > 0
         onTriggered: window.duplicateSelected()
     }
 
@@ -1057,32 +1153,76 @@ ApplicationWindow {
         id: selectAllAction
         text: "全选"
         shortcut: StandardKey.SelectAll
-        enabled: window.browserCommandsEnabled && !searchField.activeFocus && fileBrowser.itemCount > 0
-        onTriggered: window.selectAllEntries()
+        enabled: window.storageCleanupActive
+                 ? window.storageCleanupCommandsEnabled && window.activeStorageCleanupPage.canSelectAllVisible
+                 : window.browserCommandsEnabled && !window.browserTextInputActive && fileBrowser.itemCount > 0
+        onTriggered: {
+            if (window.activeStorageCleanupPage)
+                window.activeStorageCleanupPage.selectAllVisible()
+            else
+                window.selectAllEntries()
+        }
     }
 
     Action {
         id: trashAction
-        text: window.selectedCount > 1 ? ("将 " + window.selectedCount + " 个项目移到废纸篓") : "移到废纸篓"
-        shortcut: Qt.platform.os === "osx" ? "Meta+Backspace" : "Ctrl+Backspace"
-        enabled: window.browserCommandsEnabled && !searchField.activeFocus && window.selectedCount > 0
-        onTriggered: window.trashSelected()
+        text: {
+            const count = window.activeStorageCleanupPage
+                        ? window.activeStorageCleanupPage.selectedEntries.length : window.selectedCount
+            return count > 1 ? "将 " + count + " 个项目移到废纸篓" : "移到废纸篓"
+        }
+        shortcut: "Ctrl+Backspace"
+        enabled: window.storageCleanupActive
+                 ? window.storageCleanupCommandsEnabled && window.activeStorageCleanupPage.selectedEntries.length > 0
+                 : window.browserCommandsEnabled && !window.browserTextInputActive && window.selectedCount > 0
+        onTriggered: {
+            if (window.activeStorageCleanupPage)
+                window.activeStorageCleanupPage.reviewSelection()
+            else
+                window.trashSelected()
+        }
     }
 
     Action {
         id: findAction
         text: "查找"
         shortcut: StandardKey.Find
-        enabled: !window.smartModeActive && !window.settingsPageActive
+        enabled: window.browserCommandsEnabled
         onTriggered: {
             searchField.forceActiveFocus()
+            searchField.selectAll()
         }
+    }
+
+    Action {
+        id: everythingSearchAction
+        text: "全盘快搜"
+        shortcut: "Ctrl+Alt+F"
+        onTriggered: window.openEverythingSearch("")
+    }
+
+    Action {
+        id: storageCleanupAction
+        text: "空间优化"
+        onTriggered: {
+            window.settingsPageActive = false
+            window.smartSidebarSelection = "storageCleanup"
+            window.sidebarMode = "smart"
+        }
+    }
+
+    Action {
+        id: editPathAction
+        text: "编辑路径"
+        shortcut: "Ctrl+L"
+        enabled: window.browserCommandsEnabled
+        onTriggered: breadcrumbBar.beginEditing()
     }
 
     Action {
         id: goToFolderAction
         text: "前往文件夹…"
-        shortcut: Qt.platform.os === "osx" ? "Meta+Shift+G" : "Ctrl+L"
+        shortcut: "Ctrl+Shift+G"
         enabled: window.browserCommandsEnabled
         onTriggered: {
             goToFolderField.text = fileBrowser.currentPath
@@ -1093,7 +1233,7 @@ ApplicationWindow {
     Action {
         id: goBackAction
         text: "后退"
-        shortcut: Qt.platform.os === "osx" ? "Meta+[" : "Alt+Left"
+        shortcut: Qt.platform.os === "osx" ? "Ctrl+[" : "Alt+Left"
         enabled: window.browserCommandsEnabled && fileBrowser.canGoBack
         onTriggered: fileBrowser.goBack()
     }
@@ -1101,7 +1241,7 @@ ApplicationWindow {
     Action {
         id: goForwardAction
         text: "前进"
-        shortcut: Qt.platform.os === "osx" ? "Meta+]" : "Alt+Right"
+        shortcut: Qt.platform.os === "osx" ? "Ctrl+]" : "Alt+Right"
         enabled: window.browserCommandsEnabled && fileBrowser.canGoForward
         onTriggered: fileBrowser.goForward()
     }
@@ -1109,7 +1249,7 @@ ApplicationWindow {
     Action {
         id: goUpAction
         text: "上层文件夹"
-        shortcut: Qt.platform.os === "osx" ? "Meta+Up" : "Alt+Up"
+        shortcut: Qt.platform.os === "osx" ? "Ctrl+Up" : "Alt+Up"
         enabled: window.browserCommandsEnabled && fileBrowser.currentPath !== "/"
         onTriggered: fileBrowser.goUp()
     }
@@ -1117,7 +1257,7 @@ ApplicationWindow {
     Action {
         id: openWithKeyboardAction
         text: "打开所选项目"
-        shortcut: Qt.platform.os === "osx" ? "Meta+Down" : "Alt+Down"
+        shortcut: Qt.platform.os === "osx" ? "Ctrl+Down" : "Alt+Down"
         enabled: openAction.enabled
         onTriggered: window.openSelected()
     }
@@ -1134,14 +1274,15 @@ ApplicationWindow {
         id: escapeAction
         text: "取消"
         shortcut: "Escape"
-        enabled: window.browserCommandsEnabled && (searchField.text.length > 0 || window.selectedCount > 0)
+        enabled: window.browserCommandsEnabled && !window.browserTextInputActive
+                 && (searchField.text.length > 0 || window.selectedCount > 0)
         onTriggered: window.clearSearchOrSelection()
     }
 
     Action {
         id: listViewAction
         text: "以列表显示"
-        shortcut: Qt.platform.os === "osx" ? "Meta+2" : "Ctrl+2"
+        shortcut: "Ctrl+2"
         checkable: true
         checked: window.viewMode === "list"
         enabled: window.browserCommandsEnabled
@@ -1151,7 +1292,7 @@ ApplicationWindow {
     Action {
         id: gridViewAction
         text: "以图标显示"
-        shortcut: Qt.platform.os === "osx" ? "Meta+1" : "Ctrl+1"
+        shortcut: "Ctrl+1"
         checkable: true
         checked: window.viewMode === "grid"
         enabled: window.browserCommandsEnabled
@@ -1161,7 +1302,7 @@ ApplicationWindow {
     Action {
         id: columnViewAction
         text: "以分栏显示"
-        shortcut: Qt.platform.os === "osx" ? "Meta+3" : "Ctrl+3"
+        shortcut: "Ctrl+3"
         checkable: true
         checked: window.viewMode === "columns"
         enabled: window.browserCommandsEnabled
@@ -1171,7 +1312,7 @@ ApplicationWindow {
     Action {
         id: galleryViewAction
         text: "以画廊显示"
-        shortcut: Qt.platform.os === "osx" ? "Meta+4" : "Ctrl+4"
+        shortcut: "Ctrl+4"
         checkable: true
         checked: window.viewMode === "gallery"
         enabled: window.browserCommandsEnabled
@@ -1181,7 +1322,7 @@ ApplicationWindow {
     Action {
         id: hiddenFilesAction
         text: "显示隐藏文件"
-        shortcut: Qt.platform.os === "osx" ? "Meta+Shift+." : "Ctrl+Shift+."
+        shortcut: "Ctrl+Shift+."
         checkable: true
         checked: fileBrowser.showHiddenFiles
         enabled: window.browserCommandsEnabled
@@ -1191,7 +1332,7 @@ ApplicationWindow {
     Action {
         id: sidebarAction
         text: window.sidebarVisible ? "隐藏边栏" : "显示边栏"
-        shortcut: Qt.platform.os === "osx" ? "Meta+Alt+S" : "Ctrl+Alt+S"
+        shortcut: "Ctrl+Alt+S"
         checkable: true
         checked: window.sidebarVisible
         onTriggered: window.sidebarVisible = !window.sidebarVisible
@@ -1259,6 +1400,9 @@ ApplicationWindow {
             MenuItem { action: movePasteAction }
             MenuSeparator {}
             MenuItem { action: selectAllAction }
+            MenuSeparator {}
+            MenuItem { action: findAction }
+            MenuItem { action: everythingSearchAction }
         }
 
         Menu {
@@ -1312,15 +1456,31 @@ ApplicationWindow {
             MenuItem { action: goForwardAction }
             MenuItem { action: goUpAction }
             MenuSeparator {}
+            MenuItem { action: editPathAction }
             MenuItem { action: goToFolderAction }
+        }
+
+        Menu {
+            title: "工具"
+
+            MenuItem { action: storageCleanupAction }
         }
     }
 
     header: Rectangle {
         id: titleToolbar
 
-        height: Math.max(52, window.nativeTitlebarHeight + 24)
+        height: window.smartModeActive && !window.settingsPageActive
+                ? Math.max(36, window.nativeTitlebarHeight + 8)
+                : Math.max(56, window.nativeTitlebarHeight + 28)
         color: window.chromeFill
+        readonly property color groupFill: window.withAlpha(window.palette.windowText,
+                                                            window.darkAppearance ? 0.10 : 0.045)
+        readonly property int toolbarIconSize: 16
+        readonly property string toolbarIconWeight: "regular"
+        // Full-height SF Symbols use a lighter weight to match the view glyphs.
+        readonly property string toolbarOutlineIconWeight: "light"
+        readonly property color toolbarIconColor: window.withAlpha(window.palette.buttonText, 0.64)
 
         Rectangle {
             visible: window.sidebarVisible
@@ -1333,8 +1493,9 @@ ApplicationWindow {
 
         Rectangle {
             visible: window.sidebarVisible
-            x: Math.round(window.sidebarWidth) - 1
-            width: 1
+            readonly property real hairline: Math.max(0.5, 1 / Screen.devicePixelRatio)
+            x: Math.round(window.sidebarWidth) - hairline
+            width: hairline
             height: parent.height
             color: window.separatorColor
         }
@@ -1343,7 +1504,7 @@ ApplicationWindow {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            height: 1
+            height: Math.max(0.5, 1 / Screen.devicePixelRatio)
             color: window.separatorColor
         }
 
@@ -1363,46 +1524,67 @@ ApplicationWindow {
             anchors.leftMargin: window.sidebarVisible
                                 ? Math.max(titlebarInset, window.sidebarWidth + 10)
                                 : titlebarInset
-            anchors.rightMargin: 12
-            anchors.topMargin: 8
-            anchors.bottomMargin: 8
+            anchors.rightMargin: 14
+            anchors.topMargin: 9
+            anchors.bottomMargin: 9
             spacing: 8
 
-            FinderToolButton {
-                Layout.preferredWidth: 28
-                Layout.preferredHeight: 28
-                symbolName: "sidebar.left"
-                checkable: true
-                checked: window.sidebarVisible
-                activeColor: window.accentColor
-                onClicked: window.sidebarVisible = !window.sidebarVisible
-
-                ToolTip.visible: hovered
-                ToolTip.text: window.sidebarVisible ? "隐藏边栏" : "显示边栏"
-                ToolTip.delay: 500
-            }
-
-            FinderNavigationControl {
-                Layout.preferredWidth: 60
-                Layout.preferredHeight: 28
-                canGoBack: fileBrowser.canGoBack
-                canGoForward: fileBrowser.canGoForward
-                onBackRequested: fileBrowser.goBack()
-                onForwardRequested: fileBrowser.goForward()
-            }
-
-            FinderBreadcrumbBar {
+            Item {
                 Layout.fillWidth: true
-                Layout.preferredWidth: 280
-                Layout.minimumWidth: 120
-                Layout.maximumWidth: 440
-                Layout.preferredHeight: 28
-                currentPath: fileBrowser.currentPath
-                canGoUp: fileBrowser.currentPath !== "/"
-                onPathChosen: path => fileBrowser.setCurrentPath(path)
-                onUpRequested: fileBrowser.goUp()
-                onCopyPathRequested: path => window.runFileAction(fileBrowser.copyPathToClipboard(path))
-                onOpenTerminalRequested: path => window.runFileAction(fileBrowser.openTerminalAtPath(path))
+                Layout.preferredWidth: 430
+                Layout.minimumWidth: 188
+                Layout.maximumWidth: 580
+                Layout.preferredHeight: 34
+
+                RowLayout {
+                    anchors.fill: parent
+                    spacing: 4
+
+                    FinderToolButton {
+                        Layout.preferredWidth: 34
+                        Layout.fillHeight: true
+                        symbolName: "sidebar.leading"
+                        fallbackSymbolName: "sidebar.left"
+                        iconSize: titleToolbar.toolbarIconSize
+                        iconWeight: titleToolbar.toolbarOutlineIconWeight
+                        checkable: true
+                        checked: window.sidebarVisible
+                        activeColor: window.navigationTint
+                        normalColor: window.navigationTint
+                        Accessible.name: window.sidebarVisible ? "隐藏边栏" : "显示边栏"
+                        onClicked: window.sidebarVisible = !window.sidebarVisible
+
+                        ToolTip.visible: hovered
+                        ToolTip.text: window.sidebarVisible ? "隐藏边栏" : "显示边栏"
+                        ToolTip.delay: 500
+                    }
+
+                    FinderNavigationControl {
+                        Layout.fillHeight: true
+                        iconSize: titleToolbar.toolbarIconSize
+                        iconWeight: "semibold"
+                        iconColor: window.navigationTint
+                        activeIconColor: window.navigationTint
+                        canGoBack: fileBrowser.canGoBack
+                        canGoForward: fileBrowser.canGoForward
+                        onBackRequested: fileBrowser.goBack()
+                        onForwardRequested: fileBrowser.goForward()
+                    }
+
+                    FinderBreadcrumbBar {
+                        id: breadcrumbBar
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        embedded: true
+                        currentPath: fileBrowser.currentPath
+                        canGoUp: fileBrowser.currentPath !== "/"
+                        onPathChosen: path => fileBrowser.setCurrentPath(path)
+                        onPathSubmitted: path => window.runFileAction(fileBrowser.openPath(path))
+                        onUpRequested: fileBrowser.goUp()
+                        onCopyPathRequested: path => window.runFileAction(fileBrowser.copyPathToClipboard(path))
+                        onOpenTerminalRequested: path => window.runFileAction(fileBrowser.openTerminalAtPath(path))
+                    }
+                }
             }
 
             Item {
@@ -1410,10 +1592,11 @@ ApplicationWindow {
             }
 
             FinderToolButton {
-                id: sortButton
-                Layout.preferredWidth: 28
-                Layout.preferredHeight: 28
+                Layout.preferredHeight: 34
                 symbolName: "arrow.up.arrow.down"
+                iconSize: titleToolbar.toolbarIconSize
+                normalColor: window.navigationTint
+                Accessible.name: "排序"
                 onClicked: sortMenu.popup()
 
                 ToolTip.visible: hovered
@@ -1422,55 +1605,70 @@ ApplicationWindow {
             }
 
             FinderModeSwitcher {
-                Layout.preferredWidth: 124
-                Layout.preferredHeight: 28
-                enabled: !window.smartModeActive
-                opacity: enabled ? 1.0 : 0.42
+                Layout.preferredHeight: 34
+                iconSize: titleToolbar.toolbarIconSize
+                iconWeight: titleToolbar.toolbarIconWeight
+                backgroundColor: titleToolbar.groupFill
+                borderColor: "transparent"
+                selectionColor: window.darkAppearance ? "#48484A" : window.contentFill
+                selectionBorderColor: window.separatorColor
+                iconColor: titleToolbar.toolbarIconColor
+                activeIconColor: window.navigationTint
                 currentMode: window.viewMode
                 onModeChosen: mode => window.viewMode = mode
             }
 
-            SearchField {
+            FinderSearchField {
                 id: searchField
-                Layout.preferredWidth: 184
-                Layout.minimumWidth: 128
-                Layout.maximumWidth: 184
-                Layout.preferredHeight: 28
-                live: false
+                Layout.fillWidth: true
+                Layout.minimumWidth: 116
+                Layout.preferredWidth: 180
+                Layout.maximumWidth: 232
+                Layout.preferredHeight: 34
+                accentColor: window.accentColor
+                placeholderText: "搜索此文件夹"
+                shortcutHint: Qt.platform.os === "osx" ? "⌘F" : "Ctrl+F"
+                Accessible.description: "在“" + fileBrowser.currentFolderName + "”中按名称搜索"
 
                 onTextEdited: searchDebounce.restart()
-                onAccepted: {
-                    searchDebounce.stop()
-                    fileBrowser.filterText = text
-                }
-                onSearchButtonPressed: {
-                    searchDebounce.stop()
-                    fileBrowser.filterText = text
-                }
-                onClearButtonPressed: {
-                    searchDebounce.stop()
-                    text = ""
-                    fileBrowser.filterText = ""
-                    forceActiveFocus()
-                }
-                Keys.onEscapePressed: event => {
-                    window.clearSearchOrSelection()
-                    event.accepted = true
+                onAccepted: window.applyFolderSearch()
+                onSearchButtonPressed: window.applyFolderSearch()
+                onClearButtonPressed: window.clearFolderSearch()
+
+                Keys.onDownPressed: event => {
+                    if (inputMethodComposing || event.modifiers !== Qt.NoModifier) {
+                        event.accepted = false
+                        return
+                    }
+                    window.applyFolderSearch()
+                    if (fileBrowser.itemCount > 0) {
+                        if (window.selectedCount === 0)
+                            window.moveSelection(1, false)
+                        window.focusFileView()
+                    }
                 }
 
-                Label {
-                    anchors.left: parent.left
-                    anchors.leftMargin: 27
-                    anchors.right: parent.right
-                    anchors.rightMargin: 24
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: searchField.text.length === 0 && !searchField.activeFocus
-                    text: "搜索“" + fileBrowser.currentFolderName + "”"
-                    color: window.palette.placeholderText
-                    font.pixelSize: 12
-                    elide: Text.ElideRight
-                    enabled: false
+                Keys.onEscapePressed: event => {
+                    if (inputMethodComposing) {
+                        event.accepted = false
+                        return
+                    }
+                    window.clearFolderSearch()
+                    window.focusFileView()
+                    event.accepted = true
                 }
+            }
+
+            FinderToolButton {
+                Layout.preferredWidth: 30
+                Layout.preferredHeight: 30
+                action: everythingSearchAction
+                symbolName: "magnifyingglass.circle"
+                iconSize: 19
+                Accessible.name: "全盘快搜"
+                ToolTip.visible: hovered
+                ToolTip.text: Qt.platform.os === "osx" ? "全盘快搜  ⌥⌘F" : "全盘快搜  Ctrl+Alt+F"
+                ToolTip.delay: 500
             }
         }
 
@@ -1481,74 +1679,77 @@ ApplicationWindow {
                                 ? Math.max(titlebarInset, window.sidebarWidth + 14)
                                 : titlebarInset
             anchors.rightMargin: 14
-            anchors.topMargin: 7
-            anchors.bottomMargin: 7
-            spacing: 10
+            anchors.topMargin: 4
+            anchors.bottomMargin: 4
+            spacing: 6
 
-            Rectangle {
-                Layout.preferredWidth: 32
-                Layout.preferredHeight: 32
-                radius: 8
-                color: window.accentFill
-                border.color: "transparent"
-
-                MacSymbolIcon {
-                    anchors.centerIn: parent
-                    width: 16
-                    height: 16
-                    pointSize: 16
-                    symbolName: "sparkles"
-                    tintColor: window.accentColor
-                }
+            FinderToolButton {
+                visible: !window.sidebarVisible
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
+                symbolName: "sidebar.leading"
+                fallbackSymbolName: "sidebar.left"
+                iconSize: 16
+                Accessible.name: "显示边栏"
+                onClicked: window.sidebarVisible = true
+                ToolTip.visible: hovered
+                ToolTip.text: "显示边栏"
+                ToolTip.delay: 500
             }
 
-            Item {
+            MacSymbolIcon {
+                Layout.preferredWidth: 16
+                Layout.preferredHeight: 16
+                pointSize: 16
+                symbolName: window.storageCleanupActive ? "internaldrive"
+                            : (window.everythingSearchActive ? "magnifyingglass" : "sparkles")
+                tintColor: window.accentColor
+                visible: !window.localSearchActive
+            }
+
+            Label {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 34
+                text: window.smartSelectionTitle()
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                color: window.textPrimary
+                opacity: window.localSearchActive ? 0 : 1
+                Accessible.ignored: window.localSearchActive
+            }
 
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: 2
-
-                    Label {
-                        text: "Stellar 智能"
-                        font.pixelSize: 15
-                        font.weight: Font.DemiBold
-                        color: window.textPrimary
-                    }
-
-                    Label {
-                        text: (smartIndexManager.scanning || smartIndexManager.indexing)
-                              ? (smartIndexManager.indexing
-                                 ? ("读取内容中 · " + smartIndexManager.lastIndexedPath)
-                                 : ("本地分析中 · " + smartIndexManager.currentScanPath))
-                              : (smartIndexManager.indexedFileCount > 0
-                                 ? ("已分析 " + smartIndexManager.indexedFileCount
-                                    + " 个文件 · 正文可搜 " + smartIndexManager.extractedTextFileCount + " 个")
-                                 : "选择一个文件夹开始，本地处理且不上传内容")
-                        font.pixelSize: 11
-                        color: window.textSecondary
-                        elide: Text.ElideMiddle
-                        Layout.fillWidth: true
-                    }
-                }
+            FinderToolButton {
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
+                symbolName: "folder"
+                iconSize: 16
+                Accessible.name: "返回文件浏览"
+                onClicked: window.sidebarMode = "regular"
+                ToolTip.visible: hovered
+                ToolTip.text: "返回文件浏览"
+                ToolTip.delay: 500
             }
 
             Rectangle {
-                radius: 7
-                color: (smartIndexManager.scanning || smartIndexManager.indexing)
+                visible: !window.storageCleanupActive
+                         && (!window.localSearchActive || smartIndexManager.scanning || smartIndexManager.indexing)
+                radius: 6
+                color: window.everythingSearchActive ? "transparent"
+                       : (smartIndexManager.scanning || smartIndexManager.indexing)
                        ? window.withAlpha(window.successColor, 0.14)
                        : window.hoverColor
-                border.color: (smartIndexManager.scanning || smartIndexManager.indexing)
+                border.color: window.everythingSearchActive ? "transparent"
+                              : (smartIndexManager.scanning || smartIndexManager.indexing)
                               ? window.withAlpha(window.successColor, 0.28)
                               : window.surfaceBorder
-                Layout.preferredHeight: 28
-                Layout.preferredWidth: smartHeaderStatus.implicitWidth + 20
+                Layout.preferredHeight: 20
+                Layout.preferredWidth: smartHeaderStatus.implicitWidth + 14
 
                 Label {
                     id: smartHeaderStatus
                     anchors.centerIn: parent
-                    text: (smartIndexManager.scanning || smartIndexManager.indexing)
+                    text: window.everythingSearchActive
+                          ? (globalSearchManager.everythingSearching ? "搜索中…" : "本机搜索")
+                          : (smartIndexManager.scanning || smartIndexManager.indexing)
                           ? (smartIndexManager.indexing
                              ? ("已处理 " + smartIndexManager.processedFileCount + " / "
                                 + smartIndexManager.queuedFileCount)
@@ -1556,9 +1757,28 @@ ApplicationWindow {
                           : (smartIndexManager.indexedFileCount > 0
                              ? ("分析覆盖 " + smartIndexManager.intelligenceScore + "%")
                              : "本地分析")
-                    font.pixelSize: 12
-                    color: (smartIndexManager.scanning || smartIndexManager.indexing)
+                    font.pixelSize: 11
+                    color: window.everythingSearchActive ? window.textTertiary
+                           : (smartIndexManager.scanning || smartIndexManager.indexing)
                            ? window.successColor : window.textSecondary
+                }
+
+                ToolTip.visible: smartHeaderStatusMouse.containsMouse
+                ToolTip.text: window.everythingSearchActive
+                              ? "按名称定位本机文件与文件夹"
+                              : (smartIndexManager.scanning || smartIndexManager.indexing)
+                              ? smartIndexManager.statusText
+                              : (smartIndexManager.indexedFileCount > 0
+                                 ? ("已分析 " + smartIndexManager.indexedFileCount
+                                    + " 个文件 · 正文可搜 " + smartIndexManager.extractedTextFileCount + " 个")
+                                 : "选择一个文件夹开始，本地处理且不上传内容")
+                ToolTip.delay: 500
+
+                MouseArea {
+                    id: smartHeaderStatusMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.NoButton
                 }
             }
         }
@@ -1670,6 +1890,18 @@ ApplicationWindow {
             section: "智能工作台"
             symbolName: "wand.and.stars"
             smartKey: "overviewFiles"
+        }
+        ListElement {
+            title: "空间优化"
+            section: "智能工作台"
+            symbolName: "internaldrive"
+            smartKey: "storageCleanup"
+        }
+        ListElement {
+            title: "全盘快搜"
+            section: "搜索"
+            symbolName: "magnifyingglass.circle"
+            smartKey: "everythingSearch"
         }
         ListElement {
             title: "智能搜索"
@@ -1809,7 +2041,7 @@ ApplicationWindow {
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.topMargin: 6
+                anchors.topMargin: 8
                 anchors.bottomMargin: 0
                 spacing: 4
 
@@ -1864,6 +2096,10 @@ ApplicationWindow {
                                 iconSize: 14
                                 checked: window.settingsPageActive
                                 activeColor: window.accentColor
+                                Accessible.name: "设置"
+                                ToolTip.visible: hovered
+                                ToolTip.text: "设置"
+                                ToolTip.delay: 500
                                 onClicked: {
                                     window.settingsPageActive = true
                                     window.settingsSelection = "general"
@@ -1903,9 +2139,21 @@ ApplicationWindow {
                                 anchors.margins: 2
                                 spacing: 0
 
-                                Item {
+                                AbstractButton {
+                                    id: regularModeButton
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
+                                    focusPolicy: Qt.TabFocus
+                                    Accessible.name: "常规文件浏览"
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.checkable: true
+                                    Accessible.checked: !window.smartModeActive
+
+                                    background: Rectangle {
+                                        radius: 5
+                                        color: "transparent"
+                                        border.color: regularModeButton.visualFocus ? window.accentColor : "transparent"
+                                    }
 
                                     Row {
                                         anchors.centerIn: parent
@@ -1928,18 +2176,27 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        onClicked: {
-                                            window.settingsPageActive = false
-                                            window.sidebarMode = "regular"
-                                        }
+                                    onClicked: {
+                                        window.settingsPageActive = false
+                                        window.sidebarMode = "regular"
                                     }
                                 }
 
-                                Item {
+                                AbstractButton {
+                                    id: smartModeButton
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
+                                    focusPolicy: Qt.TabFocus
+                                    Accessible.name: "智能工作台"
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.checkable: true
+                                    Accessible.checked: window.smartModeActive
+
+                                    background: Rectangle {
+                                        radius: 5
+                                        color: "transparent"
+                                        border.color: smartModeButton.visualFocus ? window.accentColor : "transparent"
+                                    }
 
                                     Row {
                                         anchors.centerIn: parent
@@ -1962,12 +2219,9 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        onClicked: {
-                                            window.settingsPageActive = false
-                                            window.sidebarMode = "smart"
-                                        }
+                                    onClicked: {
+                                        window.settingsPageActive = false
+                                        window.sidebarMode = "smart"
                                     }
                                 }
                             }
@@ -1984,6 +2238,7 @@ ApplicationWindow {
             color: window.contentFill
 
             Loader {
+                id: workspaceLoader
                 anchors.fill: parent
                 sourceComponent: window.settingsPageActive
                                  ? settingsWorkspaceComponent
@@ -2060,6 +2315,13 @@ ApplicationWindow {
             text: "在 Finder 中显示"
             enabled: window.selectedCount === 1
             onTriggered: window.revealSelected()
+        }
+
+        MenuItem {
+            text: "隔空投送…"
+            visible: Qt.platform.os === "osx"
+            enabled: window.selectedCount > 0
+            onTriggered: window.sendViaAirDrop(window.selectedPaths.slice())
         }
 
         MenuSeparator {
@@ -2420,7 +2682,7 @@ ApplicationWindow {
 
             section.delegate: Item {
                 width: sidebarView.width
-                height: 22
+                height: 26
 
                 Label {
                     anchors.left: parent.left
@@ -2431,14 +2693,14 @@ ApplicationWindow {
                     text: section
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
-                    color: window.textTertiary
+                    color: window.textSecondary
                 }
             }
 
             delegate: Item {
                 id: sidebarDelegate
                 width: sidebarView.width
-                height: 30
+                height: 34
 
                 required property string title
                 required property string path
@@ -2448,44 +2710,46 @@ ApplicationWindow {
 
                 property bool active: sidebarView.selectedSidebarPath === path
                 property bool hovered: rowMouse.containsMouse
+                property bool dropHovered: sidebarDropArea.containsDrag
 
                 Rectangle {
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 8
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    height: 26
-                    radius: 6
-                    color: active ? sidebarSelectedFill : (hovered ? hoverColor : "transparent")
-                    border.color: "transparent"
+                    height: 32
+                    radius: 10
+                    color: dropHovered ? window.accentFill
+                                       : (active ? window.navigationSelectionFill
+                                                 : (hovered ? window.hoverColor : "transparent"))
+                    border.color: dropHovered ? window.withAlpha(window.accentColor, 0.52)
+                                                    : "transparent"
                 }
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 16
-                    anchors.rightMargin: 14
-                    spacing: 8
+                    anchors.leftMargin: 18
+                    anchors.rightMargin: 16
+                    spacing: 10
                     z: 1
 
                     MacSymbolIcon {
                         symbolName: sidebarDelegate.active
                                     ? window.selectedSymbolName(sidebarDelegate.symbolName)
                                     : sidebarDelegate.symbolName
-                        pointSize: 15
-                        Layout.minimumWidth: 18
-                        Layout.preferredWidth: 18
-                        Layout.preferredHeight: 16
+                        pointSize: 18
+                        Layout.minimumWidth: 20
+                        Layout.preferredWidth: 20
+                        Layout.preferredHeight: 19
                         Layout.alignment: Qt.AlignVCenter
                         weight: sidebarDelegate.active ? "semibold" : "medium"
-                        tintColor: active
-                                   ? accentColor
-                                   : (sidebarDelegate.section === "位置" ? window.textSecondary : window.accentColor)
+                        tintColor: window.navigationTint
                     }
 
                     Label {
                         text: title
-                        color: window.textPrimary
+                        color: sidebarDelegate.active ? window.navigationTint : window.textPrimary
                         font.pixelSize: 13
                         font.weight: active ? Font.DemiBold : Font.Normal
                         elide: Text.ElideRight
@@ -2521,6 +2785,30 @@ ApplicationWindow {
                         fileBrowser.setCurrentPath(path)
                     }
                 }
+
+                DropArea {
+                    id: sidebarDropArea
+                    anchors.fill: parent
+                    z: 2
+
+                    onEntered: drag => {
+                        if ((drag.supportedActions & Qt.CopyAction)
+                                && drag.hasUrls
+                                && window.canCopyDroppedUrls(drag.urls, sidebarDelegate.path))
+                            drag.accept(Qt.CopyAction)
+                        else
+                            drag.accepted = false
+                    }
+                    onDropped: drop => {
+                        if (!(drop.supportedActions & Qt.CopyAction)
+                                || !drop.hasUrls
+                                || !window.copyDroppedUrls(drop.urls, sidebarDelegate.path)) {
+                            drop.accepted = false
+                            return
+                        }
+                        drop.accept(Qt.CopyAction)
+                    }
+                }
             }
 
             ScrollBar.vertical: ScrollBar {
@@ -2542,7 +2830,7 @@ ApplicationWindow {
 
             section.delegate: Item {
                 width: smartSidebarView.width
-                height: 22
+                height: 26
 
                 Label {
                     anchors.left: parent.left
@@ -2553,14 +2841,14 @@ ApplicationWindow {
                     text: section
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
-                    color: window.textTertiary
+                    color: window.textSecondary
                 }
             }
 
             delegate: Item {
                 id: smartSidebarDelegate
                 width: smartSidebarView.width
-                height: 30
+                height: 34
 
                 required property string title
                 required property string section
@@ -2573,37 +2861,37 @@ ApplicationWindow {
                 Rectangle {
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 8
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    height: 26
-                    radius: 6
-                    color: active ? sidebarSelectedFill : (hovered ? hoverColor : "transparent")
-                    border.color: "transparent"
+                    height: 32
+                    radius: 10
+                    color: active ? window.navigationSelectionFill
+                                  : (hovered ? window.hoverColor : "transparent")
                 }
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 16
-                    anchors.rightMargin: 14
-                    spacing: 8
+                    anchors.leftMargin: 18
+                    anchors.rightMargin: 16
+                    spacing: 10
 
                     MacSymbolIcon {
                         symbolName: smartSidebarDelegate.active
                                     ? window.selectedSymbolName(smartSidebarDelegate.symbolName)
                                     : smartSidebarDelegate.symbolName
-                        pointSize: 15
-                        Layout.minimumWidth: 18
-                        Layout.preferredWidth: 18
-                        Layout.preferredHeight: 16
+                        pointSize: 18
+                        Layout.minimumWidth: 20
+                        Layout.preferredWidth: 20
+                        Layout.preferredHeight: 19
                         Layout.alignment: Qt.AlignVCenter
                         weight: smartSidebarDelegate.active ? "semibold" : "medium"
-                        tintColor: smartSidebarDelegate.active ? window.accentColor : window.textSecondary
+                        tintColor: window.navigationTint
                     }
 
                     Label {
                         text: title
-                        color: window.textPrimary
+                        color: smartSidebarDelegate.active ? window.navigationTint : window.textPrimary
                         font.pixelSize: 13
                         font.weight: active ? Font.DemiBold : Font.Normal
                         elide: Text.ElideRight
@@ -2631,30 +2919,89 @@ ApplicationWindow {
     Component {
         id: regularWorkspaceComponent
 
-        Item {
+        FocusScope {
+            id: regularWorkspace
+            focus: true
+
+            function focusFiles() {
+                if (fileViewLoader.item)
+                    fileViewLoader.item.forceActiveFocus()
+            }
+
             ColumnLayout {
                 anchors.fill: parent
                 spacing: 0
 
                 Rectangle {
+                    visible: fileBrowser.filterText.length > 0 && fileBrowser.itemCount > 0
                     Layout.fillWidth: true
-                    Layout.preferredHeight: visible ? 28 : 0
-                    visible: window.viewMode === "list"
-                    color: window.palette.window
-                    border.color: "transparent"
+                    Layout.preferredHeight: 38
+                    color: window.withAlpha(window.accentColor, window.darkAppearance ? 0.10 : 0.05)
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 10
+                        spacing: 10
+
+                        MacSymbolIcon {
+                            Layout.preferredWidth: 14
+                            Layout.preferredHeight: 14
+                            pointSize: 14
+                            symbolName: "magnifyingglass"
+                            tintColor: window.accentColor
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "在“" + fileBrowser.currentFolderName + "”中搜索“" + fileBrowser.filterText + "”"
+                            elide: Text.ElideRight
+                            font.pixelSize: 12
+                            color: window.textPrimary
+                        }
+
+                        SettingsButton {
+                            text: "扩大到全盘"
+                            onClicked: window.openEverythingSearch(fileBrowser.filterText)
+                        }
+
+                        FinderToolButton {
+                            Layout.preferredWidth: 26
+                            Layout.preferredHeight: 26
+                            symbolName: "xmark"
+                            iconSize: 11
+                            Accessible.name: "清除筛选"
+                            ToolTip.visible: hovered
+                            ToolTip.text: "清除筛选"
+                            ToolTip.delay: 500
+                            onClicked: {
+                                window.clearFolderSearch()
+                                regularWorkspace.focusFiles()
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 34
+                    visible: window.viewMode === "list" && fileBrowser.itemCount > 0
+                    color: window.contentFill
 
                     Rectangle {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
-                        height: 1
+                        anchors.leftMargin: 22
+                        anchors.rightMargin: 22
+                        height: Math.max(0.5, 1 / Screen.devicePixelRatio)
                         color: window.separatorColor
                     }
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
+                        anchors.leftMargin: 56
+                        anchors.rightMargin: 22
                         spacing: 10
 
                         FinderSortHeader {
@@ -2671,7 +3018,7 @@ ApplicationWindow {
                             sortActive: fileBrowser.sortField === "modified"
                             ascending: fileBrowser.sortAscending
                             Layout.fillHeight: true
-                            Layout.preferredWidth: 154
+                            Layout.preferredWidth: window.modifiedColumnWidth
                             onClicked: fileBrowser.sortBy("modified")
                         }
 
@@ -2681,7 +3028,7 @@ ApplicationWindow {
                             ascending: fileBrowser.sortAscending
                             textAlignment: Text.AlignRight
                             Layout.fillHeight: true
-                            Layout.preferredWidth: 82
+                            Layout.preferredWidth: window.sizeColumnWidth
                             onClicked: fileBrowser.sortBy("size")
                         }
 
@@ -2690,26 +3037,38 @@ ApplicationWindow {
                             sortActive: fileBrowser.sortField === "kind"
                             ascending: fileBrowser.sortAscending
                             Layout.fillHeight: true
-                            Layout.preferredWidth: 130
+                            Layout.preferredWidth: window.kindColumnWidth
                             onClicked: fileBrowser.sortBy("kind")
                         }
                     }
                 }
 
-                Loader {
+                Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    sourceComponent: window.viewMode === "columns"
-                                     ? columnViewComponent
-                                     : (window.viewMode === "gallery"
-                                        ? galleryViewComponent
-                                        : (window.viewMode === "grid" ? gridViewComponent : listViewComponent))
+
+                    Loader {
+                        id: fileViewLoader
+                        anchors.fill: parent
+                        focus: true
+                        sourceComponent: window.viewMode === "columns"
+                                         ? columnViewComponent
+                                         : (window.viewMode === "gallery"
+                                            ? galleryViewComponent
+                                            : (window.viewMode === "grid" ? gridViewComponent : listViewComponent))
+                    }
+
+                    BrowserEmptyState {
+                        anchors.centerIn: parent
+                        width: Math.min(400, parent.width - 32)
+                        visible: window.viewMode !== "columns" && fileBrowser.itemCount === 0
+                    }
                 }
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 24
-                    color: window.palette.window
+                    Layout.preferredHeight: 28
+                    color: window.chromeFill
                     border.color: "transparent"
 
                     Rectangle {
@@ -2723,14 +3082,16 @@ ApplicationWindow {
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 14
-                        anchors.rightMargin: 14
+                        anchors.rightMargin: 8
+                        spacing: 6
 
                         Label {
                             text: window.selectedCount > 0
                                   ? ("已选择 " + window.selectedCount + " 个项目"
                                      + (window.selectedSizeText.length > 0 ? "（" + window.selectedSizeText + "）" : "")
                                      + "，共 " + fileBrowser.itemCount + " 个")
-                                  : (fileBrowser.itemCount + " 个项目")
+                                  : (fileBrowser.itemCount + (fileBrowser.filterText.length > 0
+                                                              ? " 个匹配项" : " 个项目"))
                             font.pixelSize: 11
                             color: textSecondary
                         }
@@ -2743,11 +3104,99 @@ ApplicationWindow {
                             text: fileBrowser.currentPath
                             visible: appPreferences.showStatusPath
                             font.pixelSize: 11
-                            color: textTertiary
+                            color: window.textSecondary
                             elide: Text.ElideMiddle
+                            horizontalAlignment: Text.AlignRight
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             Layout.maximumWidth: 420
                         }
+
+                        FinderToolButton {
+                            visible: appPreferences.showStatusPath
+                            Layout.preferredWidth: 24
+                            Layout.preferredHeight: 24
+                            symbolName: "doc.on.doc"
+                            iconSize: 12
+                            Accessible.name: "复制当前文件夹路径"
+                            ToolTip.visible: hovered
+                            ToolTip.text: "复制路径\n" + fileBrowser.currentPath
+                            ToolTip.delay: 500
+                            onClicked: window.runFileAction(fileBrowser.copyPathToClipboard(fileBrowser.currentPath))
+                        }
                     }
+                }
+            }
+        }
+    }
+
+    component BrowserEmptyState: ColumnLayout {
+        id: emptyState
+
+        property bool compact: false
+        readonly property bool filtered: fileBrowser.filterText.length > 0
+
+        spacing: compact ? 8 : 11
+
+        Rectangle {
+            Layout.alignment: Qt.AlignHCenter
+            Layout.preferredWidth: emptyState.compact ? 42 : 56
+            Layout.preferredHeight: width
+            radius: emptyState.compact ? 12 : 16
+            color: emptyState.filtered ? window.accentFill : window.subtleFill
+
+            MacSymbolIcon {
+                anchors.centerIn: parent
+                width: pointSize
+                height: pointSize
+                pointSize: emptyState.compact ? 18 : 25
+                symbolName: emptyState.filtered ? "magnifyingglass" : "folder"
+                tintColor: emptyState.filtered ? window.accentColor : window.textSecondary
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            text: emptyState.filtered ? "没有匹配的项目" : "此文件夹为空"
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: emptyState.compact ? 14 : 17
+            font.weight: Font.DemiBold
+            color: window.textPrimary
+        }
+
+        Label {
+            Layout.fillWidth: true
+            visible: emptyState.filtered
+            text: "在“" + fileBrowser.currentFolderName + "”中找不到“" + fileBrowser.filterText + "”"
+            elide: Text.ElideMiddle
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: 12
+            color: window.textSecondary
+        }
+
+        GridLayout {
+            Layout.alignment: Qt.AlignHCenter
+            columns: emptyState.compact ? 1 : 2
+            columnSpacing: 8
+            rowSpacing: 4
+
+            SettingsButton {
+                visible: emptyState.filtered
+                text: "清除筛选"
+                onClicked: {
+                    window.clearFolderSearch()
+                    window.focusFileView()
+                }
+            }
+
+            SettingsButton {
+                text: emptyState.filtered ? "扩大到全盘" : "新建文件夹"
+                prominent: true
+                onClicked: {
+                    if (emptyState.filtered)
+                        window.openEverythingSearch(fileBrowser.filterText)
+                    else
+                        window.requestNewFolder(fileBrowser.currentPath)
                 }
             }
         }
@@ -2808,7 +3257,7 @@ ApplicationWindow {
                                 Rectangle {
                                     anchors.fill: parent
                                     radius: 7
-                                    color: active ? window.sidebarSelectedFill
+                                    color: active ? window.navigationSelectionFill
                                                   : (hovered ? window.hoverColor : "transparent")
                                     border.color: "transparent"
                                 }
@@ -2827,8 +3276,7 @@ ApplicationWindow {
                                                     ? window.selectedSymbolName(settingsEntryDelegate.symbolName)
                                                     : settingsEntryDelegate.symbolName
                                         weight: settingsEntryDelegate.active ? "semibold" : "medium"
-                                        tintColor: settingsEntryDelegate.active
-                                                   ? window.accentColor : window.textSecondary
+                                        tintColor: window.navigationTint
                                     }
 
                                     ColumnLayout {
@@ -4681,9 +5129,26 @@ ApplicationWindow {
         id: smartWorkspaceComponent
 
         Item {
+            readonly property Item storageCleanupPage: window.storageCleanupActive ? smartPageLoader.item : null
+
+            Loader {
+                id: smartPageLoader
+                anchors.fill: parent
+                active: window.everythingSearchActive || window.storageCleanupActive || window.localSearchActive
+                visible: active
+                sourceComponent: {
+                    if (window.storageCleanupActive)
+                        return smartStorageCleanupPage
+                    if (window.everythingSearchActive)
+                        return smartEverythingSearchPage
+                    return window.smartSidebarSelection === "semanticSearch" ? smartSemanticSearchPage : smartFileSearchPage
+                }
+            }
+
             Flickable {
                 id: smartScroll
                 anchors.fill: parent
+                visible: !smartPageLoader.active
                 clip: true
                 contentWidth: width
                 contentHeight: smartContentColumn.implicitHeight + 36
@@ -4699,6 +5164,8 @@ ApplicationWindow {
                         width: parent.width
                         visible: window.smartSidebarSelection !== "overviewDashboard"
                                  && window.smartSidebarSelection !== "overviewFiles"
+                                 && window.smartSidebarSelection !== "everythingSearch"
+                                 && window.smartSidebarSelection !== "relationGraph"
                         radius: 12
                         color: window.surfaceFill
                         border.color: window.surfaceBorder
@@ -4727,14 +5194,10 @@ ApplicationWindow {
                                         pointSize: 18
                                         symbolName: window.smartSidebarSelection === "relationGraph"
                                                     ? "point.3.connected.trianglepath.dotted"
-                                                    : ((window.smartSidebarSelection === "semanticSearch"
-                                                        || window.smartSidebarSelection === "fileSearch")
-                                                       ? "magnifyingglass"
-                                                       : "sparkles")
+                                                    : "sparkles"
                                         tintColor: window.smartSidebarSelection === "relationGraph"
                                                    ? "#715CFF"
-                                                   : ((window.smartSidebarSelection === "semanticSearch"
-                                                       || window.smartSidebarSelection === "fileSearch") ? "#14896A" : window.accentColor)
+                                                   : window.accentColor
                                     }
                                 }
 
@@ -4817,21 +5280,70 @@ ApplicationWindow {
 
                     Loader {
                         width: parent.width
+                        active: smartScroll.visible
                         sourceComponent: window.smartSidebarSelection === "overviewFiles"
                                          ? smartDiscoveriesPage
-                                         : (window.smartSidebarSelection === "fileSearch"
-                                            ? smartFileSearchPage
-                                         : (window.smartSidebarSelection === "semanticSearch"
-                                            ? smartSemanticSearchPage
-                                            : (window.smartSidebarSelection === "relationGraph"
-                                               ? smartRelationGraphPage
-                                               : smartOverviewDashboardV2Page)))
+                                         : (window.smartSidebarSelection === "relationGraph"
+                                            ? smartRelationGraphPage : smartOverviewDashboardV2Page)
                     }
                 }
 
                 ScrollBar.vertical: ScrollBar {
                 }
             }
+        }
+    }
+
+    Component {
+        id: smartEverythingSearchPage
+
+        EverythingSearch {
+            searchManager: globalSearchManager
+            indexManager: smartIndexManager
+            browser: fileBrowser
+            focusRequest: window.everythingSearchFocusRequest
+            transferredQuery: window.everythingSearchQuery
+            activeCategory: window.everythingSearchCategory
+            sortKey: window.everythingSearchSortKey
+            searchSource: window.everythingSearchSource
+            onTransferredQueryConsumed: window.everythingSearchQuery = ""
+            onActiveCategoryChanged: window.everythingSearchCategory = activeCategory
+            onSortKeyChanged: window.everythingSearchSortKey = sortKey
+            onSearchSourceChanged: window.everythingSearchSource = searchSource
+            accentColor: window.accentColor
+            successColor: window.successColor
+            warningColor: window.warningColor
+            dangerColor: window.dangerColor
+            primaryTextColor: window.textPrimary
+            secondaryTextColor: window.textSecondary
+            tertiaryTextColor: window.textTertiary
+            surfaceColor: window.surfaceFill
+            subtleColor: window.subtleFill
+            borderColor: window.surfaceBorder
+            darkAppearance: window.darkAppearance
+            onDirectoryOpened: window.sidebarMode = "regular"
+            onOperationError: message => window.showOperationError(message)
+            onAirDropRequested: path => window.sendViaAirDrop([path])
+        }
+    }
+
+    Component {
+        id: smartStorageCleanupPage
+
+        StorageCleanup {
+            manager: storageCleanupManager
+            browser: fileBrowser
+            accentColor: window.accentColor
+            successColor: window.successColor
+            warningColor: window.warningColor
+            primaryTextColor: window.textPrimary
+            secondaryTextColor: window.textSecondary
+            tertiaryTextColor: window.textTertiary
+            surfaceColor: window.surfaceFill
+            subtleColor: window.subtleFill
+            borderColor: window.surfaceBorder
+            darkAppearance: window.darkAppearance
+            onOperationError: message => window.showOperationError(message)
         }
     }
 
@@ -4853,10 +5365,7 @@ ApplicationWindow {
             borderColor: window.surfaceBorder
             darkAppearance: window.darkAppearance
 
-            onSearchRequested: query => {
-                smartIndexManager.semanticQuery = query
-                window.smartSidebarSelection = "semanticSearch"
-            }
+            onSearchRequested: query => window.openSemanticSearch(query)
             onNavigateRequested: key => window.smartSidebarSelection = key
             onScanRequested: path => smartIndexManager.startScan(path)
             onFullScanRequested: smartIndexManager.startFullScan()
@@ -4865,6 +5374,7 @@ ApplicationWindow {
                 smartIndexManager.stopIndexing()
             }
             onRefreshRequested: smartIndexManager.refreshSummary()
+            onOperationError: message => window.showOperationError(message)
         }
     }
 
@@ -4885,10 +5395,9 @@ ApplicationWindow {
             borderColor: window.surfaceBorder
 
             onScanRequested: path => smartIndexManager.startScan(path)
-            onSearchRequested: query => {
-                smartIndexManager.semanticQuery = query
-                window.smartSidebarSelection = "semanticSearch"
-            }
+            onDirectoryOpened: window.sidebarMode = "regular"
+            onOperationError: message => window.showOperationError(message)
+            onSearchRequested: query => window.openSemanticSearch(query)
         }
     }
 
@@ -5481,618 +5990,43 @@ ApplicationWindow {
         }
     }
 
+    component SmartLocalSearchView: LocalSearchPage {
+        indexManager: smartIndexManager
+        quickSearchManager: fileQuickSearchManager
+        browser: fileBrowser
+        accentColor: window.navigationTint
+        selectionColor: window.navigationSelectionFill
+        primaryTextColor: window.textPrimary
+        secondaryTextColor: window.textSecondary
+        separatorColor: window.separatorColor
+        hoverColor: window.hoverColor
+        errorColor: window.dangerColor
+        onDirectoryOpened: window.sidebarMode = "regular"
+        onOperationError: message => window.showOperationError(message)
+        onRelationRequested: path => {
+            window.smartSidebarSelection = "relationGraph"
+            smartIndexManager.refreshRelationGraph(path)
+        }
+    }
+
     Component {
         id: smartFileSearchPage
 
-        Item {
-            id: fileSearchPage
-            implicitHeight: fileSearchLayout.implicitHeight
-            property bool searchSubmitted: smartIndexManager.fileSearchResults.length > 0
-
-            ColumnLayout {
-                id: fileSearchLayout
-                width: parent.width
-                spacing: 18
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: 10
-                    color: window.surfaceFill
-                    border.color: window.surfaceBorder
-                    implicitHeight: fileSearchColumn.implicitHeight + 32
-
-                    ColumnLayout {
-                        id: fileSearchColumn
-                        anchors.fill: parent
-                        anchors.margins: 18
-                        spacing: 14
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 12
-
-                            Label {
-                                text: "文件检索"
-                                font.pixelSize: 16
-                                font.weight: Font.DemiBold
-                                color: window.textPrimary
-                            }
-
-                            Item {
-                                Layout.fillWidth: true
-                            }
-
-                            Label {
-                                text: fileSearchPage.searchSubmitted
-                                      ? ("已命中 " + smartIndexManager.fileSearchResults.length + " 条")
-                                      : ("文件清单约 " + smartIndexManager.scannedFileCount + " 个文件")
-                                font.pixelSize: 12
-                                color: window.textSecondary
-                            }
-                        }
-
-                        Label {
-                            text: "只匹配文件名，适合你还没分析正文、但记得名称片段的时候。"
-                            font.pixelSize: 12
-                            color: window.textSecondary
-                            wrapMode: Text.Wrap
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            radius: 13
-                            color: window.subtleFill
-                            border.color: window.withAlpha(window.accentColor, 0.20)
-                            implicitHeight: fileSearchRow.implicitHeight + 18
-
-                            RowLayout {
-                                id: fileSearchRow
-                                anchors.fill: parent
-                                anchors.leftMargin: 14
-                                anchors.rightMargin: 14
-                                spacing: 10
-
-                                MacSymbolIcon {
-                                    Layout.preferredWidth: 16
-                                    Layout.preferredHeight: 16
-                                    pointSize: 16
-                                    symbolName: "magnifyingglass"
-                                    tintColor: window.successColor
-                                }
-
-                                TextField {
-                                    id: fileSearchField
-                                    Layout.fillWidth: true
-                                    placeholderText: "输入至少 2 个字符，例如：合同、报价、2025"
-                                    text: smartIndexManager.fileSearchQuery
-                                    onTextEdited: {
-                                        fileSearchPage.searchSubmitted = false
-                                        smartIndexManager.clearFileSearchResults()
-                                    }
-                                    onAccepted: {
-                                        if (text.trim().length >= 2) {
-                                            fileSearchPage.searchSubmitted = true
-                                            smartIndexManager.searchFiles(text)
-                                        }
-                                    }
-                                }
-
-                                Button {
-                                    text: "搜索"
-                                    highlighted: true
-                                    enabled: fileSearchField.text.trim().length >= 2
-                                    onClicked: {
-                                        fileSearchPage.searchSubmitted = true
-                                        smartIndexManager.searchFiles(fileSearchField.text)
-                                    }
-                                }
-
-                                Button {
-                                    text: "清空"
-                                    enabled: fileSearchField.text.length > 0
-                                    onClicked: {
-                                        fileSearchPage.searchSubmitted = false
-                                        fileSearchField.clear()
-                                        smartIndexManager.searchFiles("")
-                                    }
-                                }
-                            }
-                        }
-
-                        Label {
-                            visible: !smartIndexManager.hasScanResults
-                            text: "先到“资料总览”完成一次扫描，文件检索才能从本地扫描库里读到文件名。"
-                            font.pixelSize: 12
-                            color: window.textSecondary
-                            wrapMode: Text.Wrap
-                        }
-
-                        Label {
-                            visible: smartIndexManager.hasScanResults
-                                     && (fileSearchField.text.length === 0
-                                         || (fileSearchField.text.trim().length >= 2
-                                             && !fileSearchPage.searchSubmitted))
-                            text: fileSearchField.text.length === 0
-                                  ? "输入至少 2 个字符并按回车或“搜索”。大型文件清单可能需要一些时间。"
-                                  : "关键词已就绪，按回车或“搜索”开始查找。"
-                            font.pixelSize: 12
-                            color: window.textSecondary
-                            wrapMode: Text.Wrap
-                        }
-
-                        Repeater {
-                            model: smartIndexManager.fileSearchResults
-
-                            delegate: Rectangle {
-                                required property var modelData
-
-                                Layout.fillWidth: true
-                                radius: 8
-                                color: window.subtleFill
-                                border.color: window.surfaceBorder
-                                implicitHeight: fileSearchResultInfo.implicitHeight + 24
-
-                                ColumnLayout {
-                                    id: fileSearchResultInfo
-                                    anchors.fill: parent
-                                    anchors.margins: 12
-                                    spacing: 8
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 10
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: modelData.name
-                                            font.pixelSize: 14
-                                            font.weight: Font.DemiBold
-                                            color: window.textPrimary
-                                            elide: Text.ElideMiddle
-                                        }
-
-                                        Rectangle {
-                                            radius: 8
-                                            color: window.withAlpha(window.successColor, 0.14)
-                                            border.color: window.withAlpha(window.successColor, 0.28)
-                                            Layout.preferredWidth: fileSearchKindLabel.implicitWidth + 16
-                                            Layout.preferredHeight: 24
-
-                                            Label {
-                                                id: fileSearchKindLabel
-                                                anchors.centerIn: parent
-                                                text: modelData.kind
-                                                font.pixelSize: 11
-                                                color: window.successColor
-                                            }
-                                        }
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: modelData.directoryPath
-                                        elide: Text.ElideMiddle
-                                        font.pixelSize: 11
-                                        color: window.textTertiary
-                                    }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 12
-
-                                        Label {
-                                            text: modelData.sizeText
-                                            font.pixelSize: 11
-                                            color: window.textSecondary
-                                        }
-
-                                        Label {
-                                            text: modelData.modifiedAt.length > 0
-                                                  ? ("修改时间 " + modelData.modifiedAt)
-                                                  : "修改时间未知"
-                                            font.pixelSize: 11
-                                            color: window.textSecondary
-                                        }
-
-                                        Item {
-                                            Layout.fillWidth: true
-                                        }
-
-                                        Button {
-                                            text: "打开"
-                                            onClicked: fileBrowser.openPath(modelData.path)
-                                        }
-
-                                        Button {
-                                            text: "打开目录"
-                                            onClicked: fileBrowser.openPath(modelData.directoryPath)
-                                        }
-
-                                        Button {
-                                            text: "复制路径"
-                                            onClicked: fileBrowser.copyPathToClipboard(modelData.path)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Label {
-                            visible: smartIndexManager.hasScanResults
-                                     && fileSearchField.text.trim().length === 1
-                            text: "再输入 1 个字符即可搜索。"
-                            font.pixelSize: 12
-                            color: window.textSecondary
-                        }
-
-                        Label {
-                            visible: smartIndexManager.hasScanResults
-                                     && fileSearchField.text.trim().length >= 2
-                                     && fileSearchPage.searchSubmitted
-                                     && smartIndexManager.fileSearchResults.length === 0
-                            text: "没有命中文件名，换一个关键词试试。"
-                            font.pixelSize: 12
-                            color: window.textSecondary
-                        }
-
-                        Label {
-                            visible: smartIndexManager.fileSearchResults.length > 0
-                            text: fileSearchField.text.trim().length >= 2
-                                  ? "为避免列表过长，这里最多展示前 200 条命中结果。"
-                                  : ""
-                            font.pixelSize: 11
-                            color: window.textTertiary
-                        }
-                    }
-                }
-            }
+        SmartLocalSearchView {
+            initialQuery: window.localFileSearchDraft
+            initialSort: window.localFileSearchSort
+            onQueryEdited: query => window.localFileSearchDraft = query
+            onSortEdited: sortKey => window.localFileSearchSort = sortKey
         }
     }
 
     Component {
         id: smartSemanticSearchPage
 
-        Item {
-            implicitHeight: semanticLayout.implicitHeight
-
-            ColumnLayout {
-                id: semanticLayout
-                width: parent.width
-                spacing: 18
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: 10
-                    color: window.surfaceFill
-                    border.color: window.surfaceBorder
-                    implicitHeight: semanticHero.implicitHeight + 30
-
-                    ColumnLayout {
-                        id: semanticHero
-                        anchors.fill: parent
-                        anchors.margins: 18
-                        spacing: 14
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: semanticSearchRow.implicitHeight + 18
-                            radius: 13
-                            color: window.subtleFill
-                            border.color: window.withAlpha(window.accentColor, 0.20)
-
-                            RowLayout {
-                                id: semanticSearchRow
-                                anchors.fill: parent
-                                anchors.leftMargin: 14
-                                anchors.rightMargin: 14
-                                spacing: 10
-
-                                MacSymbolIcon {
-                                    Layout.preferredWidth: 16
-                                    Layout.preferredHeight: 16
-                                    pointSize: 16
-                                    symbolName: "magnifyingglass"
-                                    tintColor: window.successColor
-                                }
-
-                                TextField {
-                                    id: semanticQueryField
-                                    Layout.fillWidth: true
-                                    placeholderText: "描述你记得的线索，例如：上周修改的报价单"
-                                    text: smartIndexManager.semanticQuery
-                                    onAccepted: smartIndexManager.searchSemantic(text)
-                                }
-
-                                Button {
-                                    text: "搜索"
-                                    enabled: semanticQueryField.text.trim().length > 0
-                                             && smartIndexManager.indexedFileCount > 0
-                                    onClicked: smartIndexManager.searchSemantic(semanticQueryField.text)
-                                }
-
-                                Button {
-                                    text: "清空"
-                                    enabled: semanticQueryField.text.length > 0
-                                    onClicked: {
-                                        semanticQueryField.clear()
-                                        smartIndexManager.searchSemantic("")
-                                    }
-                                }
-                            }
-                        }
-
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 8
-
-                            Repeater {
-                                model: window.semanticQueryChips()
-
-                                delegate: Rectangle {
-                                    required property string modelData
-
-                                    radius: 9
-                                    color: window.subtleFill
-                                    border.color: window.surfaceBorder
-                                    height: 28
-                                    width: chipLabel.implicitWidth + 18
-
-                                    Label {
-                                        id: chipLabel
-                                        anchors.centerIn: parent
-                                        text: modelData
-                                        font.pixelSize: 12
-                                        color: window.textSecondary
-                                    }
-
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            semanticQueryField.text = modelData
-                                            smartIndexManager.searchSemantic(modelData)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Button {
-                            visible: smartIndexManager.indexedFileCount === 0
-                                     && !smartIndexManager.scanning && !smartIndexManager.indexing
-                            text: "分析当前文件夹"
-                            highlighted: true
-                            onClicked: smartIndexManager.startScan(fileBrowser.currentPath)
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 14
-
-                            Label {
-                                text: smartIndexManager.semanticResults.length > 0
-                                      ? "已找到 " + smartIndexManager.semanticResults.length + " 条候选结果"
-                                      : (smartIndexManager.indexedFileCount > 0
-                                         ? "当前没有命中结果"
-                                         : "分析当前文件夹后即可搜索名称、路径和正文")
-                                font.pixelSize: 12
-                                color: window.textSecondary
-                            }
-
-                            Label {
-                                text: "可全文检索文件：" + smartIndexManager.extractedTextFileCount
-                                font.pixelSize: 12
-                                color: window.textSecondary
-                            }
-
-                            Item {
-                                Layout.fillWidth: true
-                            }
-
-                            Label {
-                                text: smartIndexManager.indexing
-                                      ? ("正文分析中 · 文件 " + smartIndexManager.processedFileCount + "/"
-                                         + smartIndexManager.queuedFileCount)
-                                      : (smartIndexManager.scanning
-                                         ? ("清单建立中 · 目录 " + smartIndexManager.scanProgressValue + "/"
-                                            + smartIndexManager.scanProgressMaximum)
-                                      : (smartIndexManager.indexedFileCount > 0
-                                         ? "名称 · 路径 · 正文均在本机检索"
-                                         : "尚未建立正文索引"))
-                                font.pixelSize: 12
-                                color: (smartIndexManager.scanning || smartIndexManager.indexing)
-                                       ? window.successColor : window.textSecondary
-                            }
-                        }
-                    }
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: 10
-                    color: window.surfaceFill
-                    border.color: window.surfaceBorder
-                    implicitHeight: semanticResultColumn.implicitHeight + 32
-
-                    ColumnLayout {
-                        id: semanticResultColumn
-                        anchors.fill: parent
-                        anchors.margins: 18
-                        spacing: 14
-
-                        Label {
-                            text: "检索结果"
-                            font.pixelSize: 16
-                            font.weight: Font.DemiBold
-                            color: window.textPrimary
-                        }
-
-                        Repeater {
-                            model: smartIndexManager.semanticResults
-
-                            delegate: Rectangle {
-                                required property var modelData
-
-                                Layout.fillWidth: true
-                                radius: 8
-                                color: window.subtleFill
-                                border.color: window.surfaceBorder
-                                implicitHeight: resultInfo.implicitHeight + 24
-
-                                ColumnLayout {
-                                    id: resultInfo
-                                    anchors.fill: parent
-                                    anchors.margins: 12
-                                    spacing: 8
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 10
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: modelData.name
-                                            font.pixelSize: 14
-                                            font.weight: Font.DemiBold
-                                            color: window.textPrimary
-                                            elide: Text.ElideMiddle
-                                        }
-
-                                        Rectangle {
-                                            radius: 8
-                                            color: window.withAlpha(window.successColor, 0.14)
-                                            border.color: window.withAlpha(window.successColor, 0.28)
-                                            Layout.preferredWidth: scoreLabel.implicitWidth + 16
-                                            Layout.preferredHeight: 24
-
-                                            Label {
-                                                id: scoreLabel
-                                                anchors.centerIn: parent
-                                                text: modelData.matchReason
-                                                font.pixelSize: 11
-                                                color: window.successColor
-                                            }
-                                        }
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: modelData.preview
-                                        wrapMode: Text.Wrap
-                                        maximumLineCount: 3
-                                        font.pixelSize: 12
-                                        color: window.textSecondary
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: modelData.directoryPath
-                                        elide: Text.ElideMiddle
-                                        font.pixelSize: 11
-                                        color: window.textTertiary
-                                    }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 12
-
-                                        Label {
-                                            text: modelData.kind + " · " + modelData.sizeText
-                                            font.pixelSize: 11
-                                            color: window.textSecondary
-                                        }
-
-                                        Label {
-                                            text: modelData.extractedCharCount > 0
-                                                  ? ("已抽取文本 " + modelData.extractedCharCount + " 字")
-                                                  : "未抽取正文"
-                                            font.pixelSize: 11
-                                            color: window.textSecondary
-                                        }
-
-                                        Item {
-                                            Layout.fillWidth: true
-                                        }
-
-                                        Button {
-                                            text: "打开"
-                                            onClicked: fileBrowser.openPath(modelData.path)
-                                        }
-
-                                        Button {
-                                            text: "复制路径"
-                                            onClicked: fileBrowser.copyPathToClipboard(modelData.path)
-                                        }
-
-                                        Button {
-                                            text: "关系"
-                                            onClicked: {
-                                                window.smartSidebarSelection = "relationGraph"
-                                                smartIndexManager.refreshRelationGraph(modelData.directoryPath)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Label {
-                            visible: smartIndexManager.semanticResults.length === 0
-                            text: smartIndexManager.indexedFileCount > 0
-                                  ? (smartIndexManager.semanticQuery.length > 0
-                                     ? ("没有找到“" + smartIndexManager.semanticQuery
-                                        + "”。试试更短的关键词或时间范围。")
-                                     : "输入一句描述，或选择上方的快捷搜索。")
-                                  : "先在智能中心分析当前文件夹，完成后即可搜索正文并发现重复内容。"
-                            font.pixelSize: 12
-                            color: window.textSecondary
-                        }
-                    }
-                }
-
-                GridLayout {
-                    Layout.fillWidth: true
-                    visible: false
-                    columns: width > 960 ? 3 : (width > 660 ? 2 : 1)
-                    rowSpacing: 14
-                    columnSpacing: 14
-
-                    Repeater {
-                        model: window.semanticFeatureCards()
-
-                        delegate: Rectangle {
-                            required property var modelData
-
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 142
-                            radius: 10
-                            color: window.surfaceFill
-                            border.color: window.surfaceBorder
-
-                            Column {
-                                anchors.fill: parent
-                                anchors.margins: 16
-                                spacing: 10
-
-                                Label {
-                                    text: modelData.title
-                                    font.pixelSize: 15
-                                    font.weight: Font.DemiBold
-                                    color: window.textPrimary
-                                    wrapMode: Text.Wrap
-                                }
-
-                                Label {
-                                    text: modelData.detail
-                                    font.pixelSize: 12
-                                    color: window.textSecondary
-                                    wrapMode: Text.Wrap
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        SmartLocalSearchView {
+            semantic: true
+            initialQuery: window.semanticSearchDraft
+            onQueryEdited: query => window.semanticSearchDraft = query
         }
     }
 
@@ -6100,7 +6034,9 @@ ApplicationWindow {
         id: smartRelationGraphPage
 
         Item {
+            id: graphPage
             implicitHeight: relationLayout.implicitHeight
+            property var selectedGraphNode: null
 
             ColumnLayout {
                 id: relationLayout
@@ -6116,32 +6052,103 @@ ApplicationWindow {
                     border.color: window.surfaceBorder
                     clip: true
 
+                    RowLayout {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 12
+                        height: 42
+                        spacing: 8
+
+                        MacSymbolIcon {
+                            Layout.preferredWidth: 16
+                            Layout.preferredHeight: 16
+                            pointSize: 16
+                            symbolName: "point.3.connected.trianglepath.dotted"
+                            tintColor: window.accentColor
+                        }
+
+                        Label {
+                            text: "本机文件知识图谱"
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            color: window.textPrimary
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: smartIndexManager.graphFocusPath
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                            elide: Text.ElideMiddle
+                        }
+
+                        Button {
+                            text: "上一级"
+                            flat: true
+                            enabled: smartIndexManager.graphFocusPath !== "/"
+                            onClicked: smartIndexManager.refreshRelationGraph(
+                                           smartIndexManager.graphFocusPath + "/..")
+                        }
+
+                        Button {
+                            text: "当前目录"
+                            flat: true
+                            onClicked: smartIndexManager.refreshRelationGraph(fileBrowser.currentPath)
+                        }
+
+                        Button {
+                            text: "分析目录"
+                            flat: true
+                            enabled: !smartIndexManager.scanning && !smartIndexManager.indexing
+                            onClicked: smartIndexManager.startScan(smartIndexManager.graphFocusPath)
+                        }
+                    }
+
                     Canvas {
                         id: relationCanvas
                         anchors.fill: parent
-                        anchors.margins: 18
+                        anchors.leftMargin: 22
+                        anchors.rightMargin: 22
+                        anchors.topMargin: 46
+                        anchors.bottomMargin: 28
 
                         onPaint: {
                             const ctx = getContext("2d")
                             const nodes = smartIndexManager.graphNodes
                             const links = smartIndexManager.graphLinks
                             ctx.clearRect(0, 0, width, height)
-                            ctx.lineWidth = 1.5
-                            ctx.strokeStyle = "rgba(111, 140, 198, 0.32)"
 
                             for (let index = 0; index < links.length; ++index) {
                                 const link = links[index]
-                                const fromNode = nodes[link[0]]
-                                const toNode = nodes[link[1]]
+                                const fromNode = nodes[link.from]
+                                const toNode = nodes[link.to]
+                                if (!fromNode || !toNode)
+                                    continue
                                 const fromX = fromNode.x * width
                                 const fromY = fromNode.y * height
                                 const toX = toNode.x * width
                                 const toY = toNode.y * height
+                                ctx.lineWidth = link.kind === "duplicate" ? 2.5
+                                                : (link.kind === "similar" ? 2.0
+                                                : (link.kind === "type" ? 1.2 : 1.6)
+                                                )
+                                ctx.strokeStyle = link.kind === "duplicate"
+                                                  ? "rgba(224, 135, 52, 0.80)"
+                                                  : (link.kind === "similar"
+                                                     ? "rgba(135, 95, 215, 0.70)"
+                                                  : (link.kind === "type"
+                                                     ? "rgba(68, 168, 106, 0.52)"
+                                                     : "rgba(85, 145, 218, 0.44)"))
+                                ctx.setLineDash(link.kind === "type" ? [4, 4]
+                                                : (link.kind === "similar" ? [6, 4] : []))
                                 ctx.beginPath()
                                 ctx.moveTo(fromX, fromY)
                                 ctx.lineTo(toX, toY)
                                 ctx.stroke()
                             }
+                            ctx.setLineDash([])
                         }
 
                         onWidthChanged: requestPaint()
@@ -6151,6 +6158,7 @@ ApplicationWindow {
                             target: smartIndexManager
 
                             function onGraphChanged() {
+                                graphPage.selectedGraphNode = null
                                 relationCanvas.requestPaint()
                             }
                         }
@@ -6160,16 +6168,25 @@ ApplicationWindow {
                         model: smartIndexManager.graphNodes
 
                         delegate: Rectangle {
+                            id: graphNode
                             required property var modelData
 
-                            width: modelData.size
-                            height: modelData.size
-                            radius: width / 2
-                            color: modelData.color
-                            border.color: modelData.border
-                            border.width: 1
-                            x: 18 + modelData.x * (graphCard.width - 36 - width)
-                            y: 18 + modelData.y * (graphCard.height - 36 - height)
+                            width: modelData.kind === "file" || modelData.kind === "directory"
+                                   ? 112 : (modelData.kind === "type" ? 66 : modelData.size)
+                            height: modelData.kind === "file" || modelData.kind === "directory"
+                                    ? 48 : (modelData.kind === "type" ? 42 : modelData.size)
+                            radius: modelData.kind === "focus" ? width / 2 : 11
+                            color: window.darkAppearance
+                                   ? Qt.darker(modelData.color, 2.2) : modelData.color
+                            readonly property bool selected: graphPage.selectedGraphNode
+                                                             && graphPage.selectedGraphNode.kind === modelData.kind
+                                                             && graphPage.selectedGraphNode.title === modelData.title
+                                                             && graphPage.selectedGraphNode.path === modelData.path
+                            border.color: selected
+                                          ? window.accentColor : modelData.border
+                            border.width: selected ? 2 : 1
+                            x: relationCanvas.x + modelData.x * relationCanvas.width - width / 2
+                            y: relationCanvas.y + modelData.y * relationCanvas.height - height / 2
 
                             Column {
                                 anchors.centerIn: parent
@@ -6180,21 +6197,118 @@ ApplicationWindow {
                                     width: parent.width
                                     text: modelData.title
                                     horizontalAlignment: Text.AlignHCenter
-                                    wrapMode: Text.Wrap
-                                    maximumLineCount: 2
-                                    font.pixelSize: modelData.size > 80 ? 15 : 12
+                                    elide: Text.ElideMiddle
+                                    maximumLineCount: 1
+                                    font.pixelSize: modelData.kind === "focus" ? 14 : 11
                                     font.weight: Font.DemiBold
-                                    color: "#26303A"
+                                    color: window.darkAppearance ? "#F6F8FA" : "#26303A"
                                 }
 
                                 Label {
                                     width: parent.width
                                     text: modelData.subtitle
                                     horizontalAlignment: Text.AlignHCenter
-                                    wrapMode: Text.Wrap
-                                    font.pixelSize: 10
-                                    color: "#6D7480"
+                                    elide: Text.ElideRight
+                                    font.pixelSize: 9
+                                    color: window.darkAppearance ? "#D6D8DE" : "#6D7480"
                                 }
+                            }
+
+                            MouseArea {
+                                id: graphNodeMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    graphPage.selectedGraphNode = graphNode.modelData
+                                    if (graphNode.modelData.kind === "directory")
+                                        smartIndexManager.refreshRelationGraph(graphNode.modelData.path)
+                                }
+                                onDoubleClicked: {
+                                    if (graphNode.modelData.kind === "file")
+                                        fileBrowser.openPath(graphNode.modelData.path)
+                                }
+                            }
+
+                            ToolTip.visible: graphNodeMouse.containsMouse
+                            ToolTip.text: modelData.path.length > 0
+                                          ? modelData.path : modelData.subtitle
+                            ToolTip.delay: 600
+                        }
+                    }
+
+                    Row {
+                        anchors.left: parent.left
+                        anchors.bottom: parent.bottom
+                        anchors.leftMargin: 16
+                        anchors.bottomMargin: 6
+                        spacing: 14
+
+                        Label { text: "● 目录包含"; font.pixelSize: 10; color: "#5391DA" }
+                        Label { text: "● 同类型"; font.pixelSize: 10; color: "#44A86A" }
+                        Label { text: "● 相同内容"; font.pixelSize: 10; color: "#D28A3C" }
+                        Label { text: "● 正文相近"; font.pixelSize: 10; color: "#875FD7" }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: graphPage.selectedGraphNode !== null
+                             && (graphPage.selectedGraphNode.kind === "file"
+                                 || graphPage.selectedGraphNode.kind === "type")
+                    implicitHeight: 50
+                    radius: 8
+                    color: window.subtleFill
+                    border.color: window.surfaceBorder
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 10
+                        spacing: 10
+
+                        MacSymbolIcon {
+                            Layout.preferredWidth: 16
+                            Layout.preferredHeight: 16
+                            pointSize: 16
+                            symbolName: graphPage.selectedGraphNode
+                                        && graphPage.selectedGraphNode.kind === "type"
+                                        ? "square.stack.3d.up" : "doc"
+                            tintColor: window.accentColor
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: graphPage.selectedGraphNode
+                                      ? graphPage.selectedGraphNode.title : ""
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                color: window.textPrimary
+                                elide: Text.ElideMiddle
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: graphPage.selectedGraphNode
+                                      ? (graphPage.selectedGraphNode.kind === "type"
+                                         ? "绿色虚线连接图中该类型的文件"
+                                         : graphPage.selectedGraphNode.path) : ""
+                                font.pixelSize: 10
+                                color: window.textSecondary
+                                elide: Text.ElideMiddle
+                            }
+                        }
+
+                        Button {
+                            visible: graphPage.selectedGraphNode !== null
+                                     && graphPage.selectedGraphNode.kind === "file"
+                            text: "打开"
+                            onClicked: {
+                                if (graphPage.selectedGraphNode)
+                                    fileBrowser.openPath(graphPage.selectedGraphNode.path)
                             }
                         }
                     }
@@ -6412,23 +6526,27 @@ ApplicationWindow {
     Component {
         id: listViewComponent
 
-        Item {
+        FocusScope {
+            focus: true
+
             ListView {
                 id: fileList
                 anchors.fill: parent
-                anchors.leftMargin: 6
-                anchors.rightMargin: 6
-                anchors.topMargin: 4
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                anchors.topMargin: 6
                 anchors.bottomMargin: 6
                 clip: true
                 spacing: 0
                 model: fileBrowser
                 focus: true
                 activeFocusOnTab: true
+                currentIndex: window.selectedIndex
 
                 Keys.priority: Keys.BeforeItem
                 Keys.onPressed: event => {
-                    if (event.key !== Qt.Key_Up && event.key !== Qt.Key_Down)
+                    if (event.key !== Qt.Key_Up && event.key !== Qt.Key_Down
+                            || (event.modifiers & ~Qt.ShiftModifier) !== 0)
                         return
                     const delta = event.key === Qt.Key_Up ? -1 : 1
                     window.moveSelection(delta, (event.modifiers & Qt.ShiftModifier) !== 0)
@@ -6439,7 +6557,7 @@ ApplicationWindow {
 
                 delegate: Item {
                     width: fileList.width
-                    height: 30
+                    height: 40
 
                     required property int index
                     required property string name
@@ -6452,42 +6570,59 @@ ApplicationWindow {
 
                     property bool selected: window.isPathSelected(path)
                     property bool contextSelected: entryContextMenu.opened && window.contextEntryPath === path
+                    readonly property bool effectiveSelected: selected || contextSelected
                     property bool hovered: listMouse.containsMouse
+                    property bool dropHovered: isDir && listDropArea.containsDrag
 
                     Rectangle {
                         anchors.fill: parent
-                        radius: 5
-                        color: (selected || contextSelected)
+                        anchors.topMargin: 2
+                        anchors.bottomMargin: 2
+                        radius: 10
+                        color: dropHovered
+                               ? window.accentFill
+                               : effectiveSelected
                                ? window.fileSelectionFill
                                : (hovered ? window.hoverColor : "transparent")
-                        border.color: "transparent"
+                        border.color: dropHovered
+                                      ? window.withAlpha(window.accentColor, 0.52) : "transparent"
+                    }
+
+                    Rectangle {
+                        visible: index < fileList.count - 1 && !effectiveSelected && !hovered && !dropHovered
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.leftMargin: 44
+                        anchors.rightMargin: 10
+                        height: Math.max(0.5, 1 / Screen.devicePixelRatio)
+                        color: window.separatorColor
                     }
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 8
-                        anchors.rightMargin: 8
-                        spacing: 8
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 10
 
                         RowLayout {
-                            spacing: 7
+                            spacing: 10
                             Layout.fillWidth: true
 
                             Image {
                                 source: iconSource
-                                sourceSize.width: 18
-                                sourceSize.height: 18
-                                Layout.preferredWidth: 18
-                                Layout.preferredHeight: 18
+                                sourceSize.width: 24
+                                sourceSize.height: 24
+                                Layout.preferredWidth: 24
+                                Layout.preferredHeight: 24
                                 fillMode: Image.PreserveAspectFit
                             }
 
                             Label {
                                 text: name
-                                font.pixelSize: 12
-                                font.weight: (selected || contextSelected) ? Font.Medium : Font.Normal
-                                color: (selected || contextSelected)
-                                       ? window.fileSelectionText : window.textPrimary
+                                font.pixelSize: 13
+                                font.weight: effectiveSelected ? Font.Medium : Font.Normal
+                                color: effectiveSelected ? window.fileSelectionText : window.textPrimary
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
@@ -6495,41 +6630,27 @@ ApplicationWindow {
 
                         Label {
                             text: modified
-                            font.pixelSize: 11
-                            color: (selected || contextSelected)
-                                   ? window.fileSelectionSecondaryText : window.textSecondary
-                            Layout.preferredWidth: 154
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                            Layout.preferredWidth: window.modifiedColumnWidth
                             elide: Text.ElideRight
                         }
 
                         Label {
                             text: sizeText
-                            font.pixelSize: 11
-                            color: (selected || contextSelected)
-                                   ? window.fileSelectionSecondaryText : window.textSecondary
+                            font.pixelSize: 12
+                            color: window.textSecondary
                             horizontalAlignment: Text.AlignRight
-                            Layout.preferredWidth: 82
+                            Layout.preferredWidth: window.sizeColumnWidth
                         }
 
                         Label {
                             text: kind
-                            font.pixelSize: 11
-                            color: (selected || contextSelected)
-                                   ? window.fileSelectionSecondaryText : window.textSecondary
-                            Layout.preferredWidth: 130
+                            font.pixelSize: 12
+                            color: window.textSecondary
+                            Layout.preferredWidth: window.kindColumnWidth
                             elide: Text.ElideRight
                         }
-                    }
-
-                    Rectangle {
-                        visible: !selected && !contextSelected && index < fileBrowser.itemCount - 1
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.leftMargin: 34
-                        anchors.bottom: parent.bottom
-                        height: 1
-                        color: window.withAlpha(window.palette.windowText,
-                                                window.darkAppearance ? 0.10 : 0.06)
                     }
 
                     MouseArea {
@@ -6549,9 +6670,45 @@ ApplicationWindow {
                             }
                             window.selectEntry(index, path, mouse.modifiers)
                         }
-                        onDoubleClicked: {
+                        onDoubleClicked: mouse => {
+                            if (window.isContextMenuTrigger(mouse))
+                                return
                             window.setSingleSelection(index, path)
-                            fileBrowser.openEntry(index)
+                            window.runFileAction(fileBrowser.activatePath(path))
+                        }
+                    }
+
+                    DragHandler {
+                        target: null
+                        acceptedButtons: Qt.LeftButton
+                        onActiveChanged: {
+                            if (active)
+                                window.beginEntryDrag(index, path)
+                        }
+                    }
+
+                    DropArea {
+                        id: listDropArea
+                        anchors.fill: parent
+                        enabled: isDir
+                        z: 2
+
+                        onEntered: drag => {
+                            if ((drag.supportedActions & Qt.CopyAction)
+                                    && drag.hasUrls
+                                    && window.canCopyDroppedUrls(drag.urls, path))
+                                drag.accept(Qt.CopyAction)
+                            else
+                                drag.accepted = false
+                        }
+                        onDropped: drop => {
+                            if (!(drop.supportedActions & Qt.CopyAction)
+                                    || !drop.hasUrls
+                                    || !window.copyDroppedUrls(drop.urls, path)) {
+                                drop.accepted = false
+                                return
+                            }
+                            drop.accept(Qt.CopyAction)
                         }
                     }
                 }
@@ -6560,7 +6717,7 @@ ApplicationWindow {
                     acceptedButtons: Qt.RightButton
                     onTapped: eventPoint => {
                         const position = eventPoint.position
-                        if (fileList.indexAt(position.x, position.y) < 0) {
+                        if (fileList.indexAt(position.x + fileList.contentX, position.y + fileList.contentY) < 0) {
                             fileList.forceActiveFocus()
                             window.openBackgroundContextMenu(fileBrowser.currentPath)
                         }
@@ -6571,7 +6728,7 @@ ApplicationWindow {
                     acceptedButtons: Qt.LeftButton
                     onTapped: eventPoint => {
                         const position = eventPoint.position
-                        if (fileList.indexAt(position.x, position.y) < 0) {
+                        if (fileList.indexAt(position.x + fileList.contentX, position.y + fileList.contentY) < 0) {
                             fileList.forceActiveFocus()
                             window.clearSelection()
                         }
@@ -6582,52 +6739,29 @@ ApplicationWindow {
                 }
             }
 
-            Column {
-                anchors.centerIn: parent
-                spacing: 10
-                visible: fileBrowser.itemCount === 0
-
-                Rectangle {
-                    width: 64
-                    height: 64
-                    radius: 12
-                    color: window.withAlpha(window.palette.windowText,
-                                            window.darkAppearance ? 0.10 : 0.05)
-                    anchors.horizontalCenter: parent.horizontalCenter
-
-                    MacSymbolIcon {
-                        anchors.centerIn: parent
-                        width: 24
-                        height: 24
-                        pointSize: 24
-                        symbolName: fileBrowser.filterText.length > 0 ? "magnifyingglass" : "folder"
-                        tintColor: window.textTertiary
-                    }
-                }
-
-                Label {
-                    text: fileBrowser.filterText.length > 0 ? "没有匹配的文件" : "此文件夹为空"
-                    font.pixelSize: 16
-                    color: window.textPrimary
-                    horizontalAlignment: Text.AlignHCenter
-                    anchors.horizontalCenter: parent.horizontalCenter
-                }
-
-                Label {
-                    text: fileBrowser.filterText.length > 0 ? "试试更短的关键词，或切换目录后再搜索。" : "当前目录下暂时没有可显示的项目。"
-                    font.pixelSize: 12
-                    color: window.textSecondary
-                    horizontalAlignment: Text.AlignHCenter
-                    anchors.horizontalCenter: parent.horizontalCenter
-                }
-            }
         }
     }
 
     Component {
         id: columnViewComponent
 
-        Item {
+        FocusScope {
+            id: columnWorkspace
+            focus: true
+            activeFocusOnTab: true
+
+            Keys.onPressed: event => {
+                if (event.key !== Qt.Key_Up && event.key !== Qt.Key_Down
+                        || (event.modifiers & ~Qt.ShiftModifier) !== 0)
+                    return
+                const delta = event.key === Qt.Key_Up ? -1 : 1
+                window.moveSelection(delta, (event.modifiers & Qt.ShiftModifier) !== 0)
+                const currentColumn = columnRepeater.itemAt(columnRepeater.count - 1)
+                if (currentColumn && window.selectedIndex >= 0)
+                    currentColumn.revealSelection()
+                event.accepted = true
+            }
+
             RowLayout {
                 anchors.fill: parent
                 spacing: 0
@@ -6641,14 +6775,20 @@ ApplicationWindow {
                     contentWidth: columnRow.width
                     contentHeight: height
 
+                    function showCurrentColumn() {
+                        contentX = Math.max(0, contentWidth - width)
+                        const currentColumn = columnRepeater.itemAt(columnRepeater.count - 1)
+                        if (currentColumn)
+                            currentColumn.revealSelection()
+                    }
+
+                    Component.onCompleted: Qt.callLater(showCurrentColumn)
+
                     Connections {
                         target: columnBrowser
 
                         function onColumnsChanged() {
-                            Qt.callLater(function() {
-                                columnFlick.contentX = Math.max(0,
-                                                                columnFlick.contentWidth - columnFlick.width)
-                            })
+                            Qt.callLater(columnFlick.showCurrentColumn)
                         }
                     }
 
@@ -6658,12 +6798,19 @@ ApplicationWindow {
                         spacing: 0
 
                         Repeater {
+                            id: columnRepeater
                             model: columnBrowser.columns
 
                             delegate: Rectangle {
                                 id: columnShell
 
                                 required property var modelData
+                                readonly property bool currentDirectory: modelData.directoryPath === fileBrowser.currentPath
+
+                                function revealSelection() {
+                                    if (currentDirectory && window.selectedIndex >= 0)
+                                        columnList.positionViewAtIndex(window.selectedIndex, ListView.Contain)
+                                }
 
                                 width: 220
                                 height: columnFlick.height
@@ -6679,6 +6826,19 @@ ApplicationWindow {
                                 ColumnLayout {
                                     anchors.fill: parent
                                     spacing: 0
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 14
+                                        Layout.rightMargin: 10
+                                        Layout.topMargin: 8
+                                        Layout.bottomMargin: 3
+                                        text: columnShell.modelData.title
+                                        elide: Text.ElideMiddle
+                                        color: columnShell.currentDirectory ? window.textPrimary : window.textSecondary
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                    }
 
                                     ListView {
                                         id: columnList
@@ -6698,21 +6858,29 @@ ApplicationWindow {
                                             required property var modelData
 
                                             width: columnList.width
-                                            height: 26
+                                            height: 30
 
-                                            property bool selected: columnShell.modelData.selectedPath === modelData.path
+                                            property bool selected: columnShell.currentDirectory
+                                                                    ? window.isPathSelected(modelData.path)
+                                                                    : columnShell.modelData.selectedPath === modelData.path
                                             property bool contextSelected: entryContextMenu.opened
                                                                            && window.contextEntryPath === itemDelegate.modelData.path
                                             property bool effectiveSelected: selected || contextSelected
                                             property bool hovered: columnMouse.containsMouse
+                                            property bool dropHovered: itemDelegate.modelData.isDir
+                                                                       && columnDropArea.containsDrag
 
                                             Rectangle {
                                                 anchors.fill: parent
-                                                radius: 4
-                                                color: effectiveSelected
+                                                radius: 8
+                                                color: dropHovered
+                                                       ? window.accentFill
+                                                       : effectiveSelected
                                                        ? window.fileSelectionFill
                                                        : (hovered ? window.hoverColor : "transparent")
-                                                border.color: "transparent"
+                                                border.color: dropHovered
+                                                              ? window.withAlpha(window.accentColor, 0.52)
+                                                              : "transparent"
                                             }
 
                                             RowLayout {
@@ -6723,10 +6891,10 @@ ApplicationWindow {
 
                                                 Image {
                                                     source: itemDelegate.modelData.iconSource
-                                                    sourceSize.width: 16
-                                                    sourceSize.height: 16
-                                                    Layout.preferredWidth: 16
-                                                    Layout.preferredHeight: 16
+                                                    sourceSize.width: 19
+                                                    sourceSize.height: 19
+                                                    Layout.preferredWidth: 19
+                                                    Layout.preferredHeight: 19
                                                     fillMode: Image.PreserveAspectFit
                                                 }
 
@@ -6758,30 +6926,69 @@ ApplicationWindow {
                                                 hoverEnabled: true
                                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                                                 onClicked: mouse => {
-                                                    columnList.forceActiveFocus()
-                                                    const browserIndex = fileBrowser.indexForPath(itemDelegate.modelData.path)
+                                                    columnWorkspace.forceActiveFocus()
+                                                    const entry = itemDelegate.modelData
+                                                    const inCurrentDirectory = columnShell.currentDirectory
                                                     if (window.isContextMenuTrigger(mouse)) {
-                                                        window.ensureContextSelection(browserIndex,
-                                                                                      itemDelegate.modelData.path)
-                                                        window.openEntryContextMenu(itemDelegate.modelData.path,
-                                                                                    itemDelegate.modelData.name,
-                                                                                    itemDelegate.modelData.isDir,
+                                                        window.openEntryContextMenu(entry.path,
+                                                                                    entry.name,
+                                                                                    entry.isDir,
                                                                                     columnShell.modelData.directoryPath)
                                                         return
                                                     }
 
-                                                    columnBrowser.activateEntry(itemDelegate.modelData.path,
-                                                                                itemDelegate.modelData.isDir)
-                                                    if (!itemDelegate.modelData.isDir) {
-                                                        const activatedIndex = fileBrowser.indexForPath(itemDelegate.modelData.path)
-                                                        if (activatedIndex >= 0)
-                                                            window.selectEntry(activatedIndex,
-                                                                               itemDelegate.modelData.path,
-                                                                               mouse.modifiers)
+                                                    if (!inCurrentDirectory || (entry.isDir && mouse.modifiers === Qt.NoModifier))
+                                                        columnBrowser.activateEntry(entry.path, entry.isDir)
+                                                    if (!entry.isDir || (inCurrentDirectory && mouse.modifiers !== Qt.NoModifier))
+                                                        window.selectEntry(fileBrowser.indexForPath(entry.path),
+                                                                           entry.path, mouse.modifiers)
+                                                }
+                                                onDoubleClicked: mouse => {
+                                                    if (!window.isContextMenuTrigger(mouse))
+                                                        window.runFileAction(fileBrowser.activatePath(itemDelegate.modelData.path))
+                                                }
+                                            }
+
+                                            DragHandler {
+                                                target: null
+                                                acceptedButtons: Qt.LeftButton
+                                                onActiveChanged: {
+                                                    if (active) {
+                                                        window.beginEntryDrag(
+                                                                    fileBrowser.indexForPath(
+                                                                        itemDelegate.modelData.path),
+                                                                    itemDelegate.modelData.path)
                                                     }
                                                 }
-                                                onDoubleClicked: columnBrowser.openEntry(itemDelegate.modelData.path,
-                                                                                        itemDelegate.modelData.isDir)
+                                            }
+
+                                            DropArea {
+                                                id: columnDropArea
+                                                anchors.fill: parent
+                                                enabled: itemDelegate.modelData.isDir
+                                                z: 2
+
+                                                onEntered: drag => {
+                                                    if ((drag.supportedActions & Qt.CopyAction)
+                                                            && drag.hasUrls
+                                                            && window.canCopyDroppedUrls(
+                                                                drag.urls,
+                                                                itemDelegate.modelData.path))
+                                                        drag.accept(Qt.CopyAction)
+                                                    else
+                                                        drag.accepted = false
+                                                }
+                                                onDropped: drop => {
+                                                    if (!(drop.supportedActions & Qt.CopyAction)
+                                                            || !drop.hasUrls
+                                                            || !window.copyDroppedUrls(
+                                                                drop.urls,
+                                                                itemDelegate.modelData.path)) {
+                                                        drop.accepted = false
+                                                        return
+                                                    }
+                                                    drop.accept(Qt.CopyAction)
+                                                }
                                             }
                                         }
 
@@ -6789,7 +6996,8 @@ ApplicationWindow {
                                             acceptedButtons: Qt.RightButton
                                             onTapped: eventPoint => {
                                                 const position = eventPoint.position
-                                                if (columnList.indexAt(position.x, position.y) < 0)
+                                                if (columnList.indexAt(position.x + columnList.contentX,
+                                                                       position.y + columnList.contentY) < 0)
                                                     window.openBackgroundContextMenu(columnShell.modelData.directoryPath)
                                             }
                                         }
@@ -6797,6 +7005,13 @@ ApplicationWindow {
                                         ScrollBar.vertical: ScrollBar {
                                         }
                                     }
+                                }
+
+                                BrowserEmptyState {
+                                    anchors.centerIn: parent
+                                    width: parent.width - 20
+                                    visible: columnShell.currentDirectory && columnList.count === 0
+                                    compact: true
                                 }
                             }
                         }
@@ -6807,8 +7022,7 @@ ApplicationWindow {
                 }
 
                 Rectangle {
-                    Layout.preferredWidth: 232
-                    Layout.minimumWidth: 200
+                    Layout.preferredWidth: window.compactBrowser ? 184 : 232
                     Layout.fillHeight: true
                     color: window.palette.window
 
@@ -6834,11 +7048,11 @@ ApplicationWindow {
 
                             Image {
                                 anchors.centerIn: parent
-                                width: 52
-                                height: 52
+                                width: 64
+                                height: 64
                                 source: columnBrowser.previewItem.iconSource || ""
-                                sourceSize.width: 52
-                                sourceSize.height: 52
+                                sourceSize.width: 64
+                                sourceSize.height: 64
                                 fillMode: Image.PreserveAspectFit
                             }
                         }
@@ -6940,18 +7154,22 @@ ApplicationWindow {
             tertiaryTextColor: window.textTertiary
             separatorColor: window.separatorColor
             accentColor: window.accentColor
-            selectionColor: window.accentFill
+            selectionColor: window.fileSelectionFill
             hoverColor: window.hoverColor
+            dropValidator: (urls, targetPath) => window.canCopyDroppedUrls(urls, targetPath)
+            dropHandler: (urls, targetPath) => window.copyDroppedUrls(urls, targetPath)
 
             onEntryClicked: (index, path, modifiers) => window.selectEntry(index, path, modifiers)
             onEntryDoubleClicked: index => {
-                window.setSingleSelection(index, fileBrowser.pathAt(index))
-                fileBrowser.openEntry(index)
+                const path = fileBrowser.pathAt(index)
+                window.setSingleSelection(index, path)
+                window.runFileAction(fileBrowser.activatePath(path))
             }
             onEntryContextRequested: (index, path, name, isDir) => {
                 window.ensureContextSelection(index, path)
                 window.openEntryContextMenu(path, name, isDir, fileBrowser.currentPath)
             }
+            onEntryDragRequested: (index, path) => window.beginEntryDrag(index, path)
             onBackgroundContextRequested: window.openBackgroundContextMenu(fileBrowser.currentPath)
             onMoveRequested: (delta, extendSelection) => window.moveSelection(delta, extendSelection)
         }
@@ -6960,23 +7178,28 @@ ApplicationWindow {
     Component {
         id: gridViewComponent
 
-        Item {
+        FocusScope {
+            focus: true
+
             GridView {
                 id: gridView
                 anchors.fill: parent
-                anchors.leftMargin: 8
-                anchors.rightMargin: 8
-                anchors.topMargin: 8
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                anchors.topMargin: 10
                 anchors.bottomMargin: 10
                 model: fileBrowser
-                cellWidth: 112
-                cellHeight: 100
+                cellWidth: 120
+                cellHeight: 120
                 clip: true
                 focus: true
                 activeFocusOnTab: true
+                currentIndex: window.selectedIndex
 
                 Keys.priority: Keys.BeforeItem
                 Keys.onPressed: event => {
+                    if ((event.modifiers & ~Qt.ShiftModifier) !== 0)
+                        return
                     const columns = Math.max(1, Math.floor(width / cellWidth))
                     let delta = 0
                     if (event.key === Qt.Key_Left)
@@ -7007,64 +7230,49 @@ ApplicationWindow {
 
                     property bool selected: window.isPathSelected(path)
                     property bool contextSelected: entryContextMenu.opened && window.contextEntryPath === path
+                    readonly property bool effectiveSelected: selected || contextSelected
                     property bool hovered: gridMouse.containsMouse
+                    property bool dropHovered: isDir && gridDropArea.containsDrag
 
                     Rectangle {
                         anchors.fill: parent
-                        anchors.margins: 3
-                        radius: 8
-                        color: hovered ? window.hoverColor : "transparent"
-                        border.color: "transparent"
+                        anchors.margins: 4
+                        radius: 14
+                        color: dropHovered ? window.accentFill
+                                           : effectiveSelected ? window.fileSelectionFill
+                                           : (hovered ? window.hoverColor : "transparent")
+                        border.color: dropHovered
+                                      ? window.withAlpha(window.accentColor, 0.52) : "transparent"
                     }
 
-                    Column {
-                        anchors.centerIn: parent
-                        width: parent.width - 14
-                        spacing: 5
+                    Image {
+                        id: gridIcon
+                        anchors.top: parent.top
+                        anchors.topMargin: 13
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        source: iconSource
+                        sourceSize.width: 64
+                        sourceSize.height: 64
+                        width: 64
+                        height: 64
+                        fillMode: Image.PreserveAspectFit
+                    }
 
-                        Rectangle {
-                            width: 62
-                            height: 62
-                            radius: 0
-                            color: "transparent"
-                            anchors.horizontalCenter: parent.horizontalCenter
-
-                            Image {
-                                anchors.centerIn: parent
-                                source: iconSource
-                                sourceSize.width: 52
-                                sourceSize.height: 52
-                                width: 52
-                                height: 52
-                                fillMode: Image.PreserveAspectFit
-                            }
-                        }
-
-                        Rectangle {
-                            width: parent.width
-                            height: Math.min(34, gridName.implicitHeight + 4)
-                            radius: 4
-                            color: (selected || contextSelected)
-                                   ? window.fileSelectionFill : "transparent"
-
-                            Label {
-                                id: gridName
-                                anchors.fill: parent
-                                anchors.leftMargin: 4
-                                anchors.rightMargin: 4
-                                anchors.topMargin: 2
-                                anchors.bottomMargin: 2
-                                text: name
-                                wrapMode: Text.Wrap
-                                maximumLineCount: 2
-                                elide: Text.ElideRight
-                                horizontalAlignment: Text.AlignHCenter
-                                color: (selected || contextSelected)
-                                       ? window.fileSelectionText : window.textPrimary
-                                font.pixelSize: 11
-                                font.weight: Font.Normal
-                            }
-                        }
+                    Label {
+                        anchors.top: gridIcon.bottom
+                        anchors.topMargin: 4
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        text: name
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        horizontalAlignment: Text.AlignHCenter
+                        color: effectiveSelected ? window.fileSelectionText : window.textPrimary
+                        font.pixelSize: 12
+                        font.weight: effectiveSelected ? Font.Medium : Font.Normal
                     }
 
                     MouseArea {
@@ -7084,9 +7292,45 @@ ApplicationWindow {
                             }
                             window.selectEntry(index, path, mouse.modifiers)
                         }
-                        onDoubleClicked: {
+                        onDoubleClicked: mouse => {
+                            if (window.isContextMenuTrigger(mouse))
+                                return
                             window.setSingleSelection(index, path)
-                            fileBrowser.openEntry(index)
+                            window.runFileAction(fileBrowser.activatePath(path))
+                        }
+                    }
+
+                    DragHandler {
+                        target: null
+                        acceptedButtons: Qt.LeftButton
+                        onActiveChanged: {
+                            if (active)
+                                window.beginEntryDrag(index, path)
+                        }
+                    }
+
+                    DropArea {
+                        id: gridDropArea
+                        anchors.fill: parent
+                        enabled: isDir
+                        z: 2
+
+                        onEntered: drag => {
+                            if ((drag.supportedActions & Qt.CopyAction)
+                                    && drag.hasUrls
+                                    && window.canCopyDroppedUrls(drag.urls, path))
+                                drag.accept(Qt.CopyAction)
+                            else
+                                drag.accepted = false
+                        }
+                        onDropped: drop => {
+                            if (!(drop.supportedActions & Qt.CopyAction)
+                                    || !drop.hasUrls
+                                    || !window.copyDroppedUrls(drop.urls, path)) {
+                                drop.accepted = false
+                                return
+                            }
+                            drop.accept(Qt.CopyAction)
                         }
                     }
                 }
@@ -7095,7 +7339,7 @@ ApplicationWindow {
                     acceptedButtons: Qt.RightButton
                     onTapped: eventPoint => {
                         const position = eventPoint.position
-                        if (gridView.indexAt(position.x, position.y) < 0) {
+                        if (gridView.indexAt(position.x + gridView.contentX, position.y + gridView.contentY) < 0) {
                             gridView.forceActiveFocus()
                             window.openBackgroundContextMenu(fileBrowser.currentPath)
                         }
@@ -7106,7 +7350,7 @@ ApplicationWindow {
                     acceptedButtons: Qt.LeftButton
                     onTapped: eventPoint => {
                         const position = eventPoint.position
-                        if (gridView.indexAt(position.x, position.y) < 0) {
+                        if (gridView.indexAt(position.x + gridView.contentX, position.y + gridView.contentY) < 0) {
                             gridView.forceActiveFocus()
                             window.clearSelection()
                         }
@@ -7117,37 +7361,6 @@ ApplicationWindow {
                 }
             }
 
-            Column {
-                anchors.centerIn: parent
-                spacing: 10
-                visible: fileBrowser.itemCount === 0
-
-                Rectangle {
-                    width: 64
-                    height: 64
-                    radius: 12
-                    color: window.withAlpha(window.palette.windowText,
-                                            window.darkAppearance ? 0.10 : 0.05)
-                    anchors.horizontalCenter: parent.horizontalCenter
-
-                    MacSymbolIcon {
-                        anchors.centerIn: parent
-                        width: 24
-                        height: 24
-                        pointSize: 24
-                        symbolName: fileBrowser.filterText.length > 0 ? "magnifyingglass" : "folder"
-                        tintColor: window.textTertiary
-                    }
-                }
-
-                Label {
-                    text: fileBrowser.filterText.length > 0 ? "没有匹配的项目" : "此视图中没有项目"
-                    font.pixelSize: 16
-                    color: window.textPrimary
-                    horizontalAlignment: Text.AlignHCenter
-                    anchors.horizontalCenter: parent.horizontalCenter
-                }
-            }
         }
     }
 }

@@ -1,7 +1,8 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Basic as Basic
 
-Button {
+Basic.Button {
     id: control
 
     function withAlpha(color, alpha) {

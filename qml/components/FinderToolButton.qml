@@ -1,29 +1,32 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Basic as Basic
 
-ToolButton {
+Basic.ToolButton {
     id: control
 
     property string symbolName: "chevron.left"
-    property int iconSize: 14
-    property string iconWeight: "medium"
+    property string fallbackSymbolName: "questionmark.circle"
+    property int iconSize: 15
+    property string iconWeight: "regular"
     property color activeColor: control.palette.buttonText
     property color normalColor: Qt.rgba(control.palette.buttonText.r,
                                         control.palette.buttonText.g,
                                         control.palette.buttonText.b,
-                                        0.76)
+                                        0.74)
     property color disabledColor: Qt.rgba(control.palette.buttonText.r,
                                           control.palette.buttonText.g,
                                           control.palette.buttonText.b,
-                                          0.28)
+                                          0.24)
 
-    implicitWidth: 28
-    implicitHeight: 28
+    implicitWidth: 30
+    implicitHeight: 30
     padding: 0
     hoverEnabled: true
+    focusPolicy: Qt.TabFocus
 
     background: Rectangle {
-        radius: 6
+        radius: 7
         color: {
             if (!control.enabled)
                 return "transparent"
@@ -36,14 +39,15 @@ ToolButton {
                 return Qt.rgba(control.palette.buttonText.r,
                                control.palette.buttonText.g,
                                control.palette.buttonText.b,
-                               0.10)
+                               0.065)
             if (control.hovered)
                 return Qt.rgba(control.palette.buttonText.r,
                                control.palette.buttonText.g,
                                control.palette.buttonText.b,
-                               0.075)
+                               0.065)
             return "transparent"
         }
+        border.width: control.visualFocus ? 1 : 0
         border.color: control.visualFocus
                       ? Qt.rgba(control.palette.highlight.r,
                                 control.palette.highlight.g,
@@ -52,15 +56,18 @@ ToolButton {
                       : "transparent"
     }
 
-    contentItem: MacSymbolIcon {
-        anchors.centerIn: parent
-        width: control.iconSize
-        height: control.iconSize
-        pointSize: control.iconSize
-        weight: control.iconWeight
-        symbolName: control.symbolName
-        tintColor: control.enabled
-                   ? (control.checked || control.down ? control.activeColor : control.normalColor)
-                   : control.disabledColor
+    contentItem: Item {
+        MacSymbolIcon {
+            anchors.centerIn: parent
+            width: control.iconSize
+            height: control.iconSize
+            pointSize: control.iconSize
+            weight: control.iconWeight
+            symbolName: control.symbolName
+            fallbackSymbolName: control.fallbackSymbolName
+            tintColor: control.enabled
+                       ? (control.checked || control.down ? control.activeColor : control.normalColor)
+                       : control.disabledColor
+        }
     }
 }

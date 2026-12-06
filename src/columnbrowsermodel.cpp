@@ -9,6 +9,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <utility>
 
 ColumnBrowserModel::ColumnBrowserModel(FileBrowserModel *browser, QObject *parent)
     : QObject(parent)
@@ -17,8 +18,35 @@ ColumnBrowserModel::ColumnBrowserModel(FileBrowserModel *browser, QObject *paren
     Q_ASSERT(m_browser);
 
     connect(m_browser, &FileBrowserModel::itemCountChanged, this, &ColumnBrowserModel::rebuild);
+    connect(m_browser, &FileBrowserModel::currentPathChanged, this, [this]() {
+        if (!m_active) {
+            m_entryPreviewPath.clear();
+        }
+    });
+}
 
-    rebuild();
+bool ColumnBrowserModel::isActive() const
+{
+    return m_active;
+}
+
+void ColumnBrowserModel::setActive(bool active)
+{
+    if (m_active == active) {
+        return;
+    }
+
+    m_active = active;
+    if (active) {
+        rebuild();
+    } else {
+        m_columnPath.clear();
+        m_columns.clear();
+        m_directoryPreview.clear();
+        emit columnsChanged();
+        updatePreview();
+    }
+    emit activeChanged();
 }
 
 QVariantList ColumnBrowserModel::columns() const
@@ -31,14 +59,25 @@ QVariantMap ColumnBrowserModel::previewItem() const
     return m_previewItem;
 }
 
+void ColumnBrowserModel::setCurrentEntryPreview(const QString &path)
+{
+    if (m_entryPreviewPath == path) {
+        return;
+    }
+    m_entryPreviewPath = path;
+    if (m_active) {
+        updatePreview();
+    }
+}
+
 void ColumnBrowserModel::activateEntry(const QString &path, bool isDir)
 {
-    if (!m_browser) {
+    if (!m_active) {
         return;
     }
 
     if (isDir) {
-        m_selectedFilePath.clear();
+        m_entryPreviewPath.clear();
         m_browser->setCurrentPath(path);
         return;
     }
@@ -50,14 +89,13 @@ void ColumnBrowserModel::activateEntry(const QString &path, bool isDir)
     }
 
     const QString parentPath = normalizeDirectoryPath(info.absolutePath());
-    m_selectedFilePath = info.absoluteFilePath();
-
     if (parentPath != m_browser->currentPath()) {
+        m_entryPreviewPath = info.absoluteFilePath();
         m_browser->setCurrentPath(parentPath);
         return;
     }
 
-    rebuild();
+    setCurrentEntryPreview(info.absoluteFilePath());
 }
 
 void ColumnBrowserModel::openEntry(const QString &path, bool isDir)
@@ -73,24 +111,27 @@ void ColumnBrowserModel::openEntry(const QString &path, bool isDir)
 
 void ColumnBrowserModel::rebuild()
 {
-    if (!m_browser) {
+    if (!m_active) {
         return;
     }
 
-    const QString currentPath = normalizeDirectoryPath(m_browser->currentPath());
+    const QString currentPath = m_browser->currentPath();
     if (currentPath.isEmpty()) {
         return;
     }
 
-    const QFileInfo selectedInfo(m_selectedFilePath);
-    const bool selectedFileValid = selectedInfo.exists()
-                                   && (selectedInfo.isFile() || selectedInfo.isBundle())
-                                   && normalizeDirectoryPath(selectedInfo.absolutePath()) == currentPath
-                                   && (m_browser->filterText().isEmpty()
-                                       || selectedInfo.fileName().contains(m_browser->filterText(),
-                                                                           Qt::CaseInsensitive));
-    if (!selectedFileValid) {
-        m_selectedFilePath.clear();
+    const QString filterText = m_browser->filterText();
+    const bool filterChangedInCurrentFolder = currentPath == m_columnPath && filterText != m_filterText;
+    m_columnPath = currentPath;
+    m_filterText = filterText;
+
+    if (filterChangedInCurrentFolder) {
+        QVariantMap leaf = m_columns.constLast().toMap();
+        leaf.insert(QStringLiteral("items"), currentDirectoryItems());
+        m_columns.last() = std::move(leaf);
+        emit columnsChanged();
+        updatePreview();
+        return;
     }
 
     QStringList directoryChain;
@@ -118,33 +159,54 @@ void ColumnBrowserModel::rebuild()
         column.insert(QStringLiteral("title"), displayNameForPath(directoryPath));
         column.insert(QStringLiteral("directoryPath"), directoryPath);
         column.insert(QStringLiteral("items"),
-                      buildItemsForDirectory(directoryPath,
-                                             isLastColumn ? m_browser->filterText() : QString()));
+                      isLastColumn ? currentDirectoryItems() : buildItemsForDirectory(directoryPath));
 
-        if (index + 1 < directoryChain.size()) {
-            column.insert(QStringLiteral("selectedPath"), directoryChain.at(index + 1));
-        } else if (!m_selectedFilePath.isEmpty()) {
-            column.insert(QStringLiteral("selectedPath"), m_selectedFilePath);
-        } else {
-            column.insert(QStringLiteral("selectedPath"), QString());
-        }
+        column.insert(QStringLiteral("selectedPath"),
+                      isLastColumn ? QString() : directoryChain.at(index + 1));
 
-        nextColumns.push_back(column);
+        nextColumns.push_back(std::move(column));
     }
 
-    m_columns = nextColumns;
+    m_directoryPreview = buildDirectoryPreview(currentPath);
+    m_columns = std::move(nextColumns);
     emit columnsChanged();
+    updatePreview();
+}
 
-    const QString previewPath = m_selectedFilePath.isEmpty() ? currentPath : m_selectedFilePath;
-    const QVariantMap nextPreview = buildPreviewMap(previewPath, m_selectedFilePath.isEmpty());
+void ColumnBrowserModel::updatePreview()
+{
+    QVariantMap nextPreview = m_directoryPreview;
+    if (m_active && !m_entryPreviewPath.isEmpty()) {
+        const int index = m_browser->indexForPath(m_entryPreviewPath);
+        if (index < 0) {
+            m_entryPreviewPath.clear();
+        } else {
+            nextPreview = m_browser->entryAt(index);
+            if (!nextPreview.value(QStringLiteral("isDir")).toBool()) {
+                nextPreview.insert(QStringLiteral("caption"),
+                                   nextPreview.value(QStringLiteral("sizeText")));
+            }
+        }
+    }
+
     if (nextPreview != m_previewItem) {
-        m_previewItem = nextPreview;
+        m_previewItem = std::move(nextPreview);
         emit previewItemChanged();
     }
 }
 
-QVariantList ColumnBrowserModel::buildItemsForDirectory(const QString &directoryPath,
-                                                        const QString &filterText) const
+QVariantList ColumnBrowserModel::currentDirectoryItems() const
+{
+    const int count = m_browser->itemCount();
+    QVariantList items;
+    items.reserve(count);
+    for (int index = 0; index < count; ++index) {
+        items.push_back(m_browser->entryAt(index));
+    }
+    return items;
+}
+
+QVariantList ColumnBrowserModel::buildItemsForDirectory(const QString &directoryPath) const
 {
     QDir dir(directoryPath);
     QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot;
@@ -187,11 +249,6 @@ QVariantList ColumnBrowserModel::buildItemsForDirectory(const QString &directory
     items.reserve(entries.size());
 
     for (const QFileInfo &info : entries) {
-        if (!filterText.isEmpty()
-            && !info.fileName().contains(filterText, Qt::CaseInsensitive)) {
-            continue;
-        }
-
         items.push_back(buildItemMap(info));
     }
 
@@ -216,31 +273,25 @@ QVariantMap ColumnBrowserModel::buildItemMap(const QFileInfo &info) const
     return item;
 }
 
-QVariantMap ColumnBrowserModel::buildPreviewMap(const QString &path, bool isDirectoryHint) const
+QVariantMap ColumnBrowserModel::buildDirectoryPreview(const QString &directoryPath) const
 {
-    const QString absolutePath = isDirectoryHint ? normalizeDirectoryPath(path) : filePathFromInput(path);
-    const QFileInfo info(absolutePath);
+    const QFileInfo info(directoryPath);
     if (!info.exists()) {
         return {};
     }
 
-    const bool isDirectory = (info.isDir() && !info.isBundle()) || isDirectoryHint;
     QVariantMap preview;
-    preview.insert(QStringLiteral("name"), displayNameForPath(absolutePath));
-    preview.insert(QStringLiteral("path"), absolutePath);
-    preview.insert(QStringLiteral("isDir"), isDirectory);
+    preview.insert(QStringLiteral("name"), displayNameForPath(directoryPath));
+    preview.insert(QStringLiteral("path"), directoryPath);
+    preview.insert(QStringLiteral("isDir"), true);
     preview.insert(QStringLiteral("kind"), displayKindForInfo(info));
-    preview.insert(QStringLiteral("iconSource"), iconSourceForPath(absolutePath));
+    preview.insert(QStringLiteral("iconSource"), iconSourceForPath(directoryPath));
     preview.insert(QStringLiteral("modified"),
                    QLocale().toString(info.lastModified(), QLocale::ShortFormat));
 
-    if (isDirectory) {
-        const int itemCount = QDir(absolutePath).entryList(
-            QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Readable).size();
-        preview.insert(QStringLiteral("caption"), QStringLiteral("%1 个项目").arg(itemCount));
-    } else {
-        preview.insert(QStringLiteral("caption"), humanReadableSize(info.size()));
-    }
+    const qsizetype itemCount = QDir(directoryPath).entryList(
+        QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Readable).size();
+    preview.insert(QStringLiteral("caption"), QStringLiteral("%1 个项目").arg(itemCount));
 
     return preview;
 }

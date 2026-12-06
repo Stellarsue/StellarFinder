@@ -9,6 +9,8 @@
 #include <QUrl>
 #include <QtTest>
 
+#include <filesystem>
+
 namespace {
 
 bool writeFileWithSize(const QString &path, qsizetype size)
@@ -41,6 +43,11 @@ QStringList namesInModel(const FileBrowserModel &model)
     return names;
 }
 
+std::filesystem::path nativeFileSystemPath(const QString &path)
+{
+    return std::filesystem::path(QFile::encodeName(path).constData());
+}
+
 } // namespace
 
 class FileBrowserModelTest : public QObject
@@ -57,6 +64,8 @@ private slots:
     void requestsFeedbackOnlyForSuccessfulFolderActivation();
     void observesExternalDirectoryChanges();
     void duplicatesFilesAndFoldersWithoutOverwriting();
+    void copiesEntriesDirectlyToDirectory();
+    void cleansPartialDirectoryAfterFailedCopy();
     void pastesAndMovesClipboardFiles();
 };
 
@@ -339,6 +348,118 @@ void FileBrowserModelTest::duplicatesFilesAndFoldersWithoutOverwriting()
 
     QVERIFY(model.duplicateEntries({filePath}));
     QVERIFY(QFileInfo::exists(directory.absoluteFilePath(QStringLiteral("draft 副本 2.txt"))));
+}
+
+void FileBrowserModelTest::copiesEntriesDirectlyToDirectory()
+{
+    QTemporaryDir temporaryDir;
+    QVERIFY(temporaryDir.isValid());
+
+    QDir root(temporaryDir.path());
+    QVERIFY(root.mkpath(QStringLiteral("source/资料/inner")));
+    QVERIFY(root.mkdir(QStringLiteral("target")));
+
+    const QString sourceDirectory = root.absoluteFilePath(QStringLiteral("source/资料"));
+    const QString nestedFile = QDir(sourceDirectory).absoluteFilePath(QStringLiteral("inner/note.txt"));
+    const QString relativeLink = QDir(sourceDirectory).absoluteFilePath(QStringLiteral("note-link"));
+    const QString danglingLink = QDir(sourceDirectory).absoluteFilePath(QStringLiteral("missing-link"));
+    const QString sourceFile = root.absoluteFilePath(QStringLiteral("source/项目 计划.txt"));
+    const QString targetDirectory = root.absoluteFilePath(QStringLiteral("target"));
+    QVERIFY(writeFileWithSize(nestedFile, 7));
+    QVERIFY(writeFileWithSize(sourceFile, 11));
+    std::error_code linkError;
+    std::filesystem::create_symlink(std::filesystem::path("inner/note.txt"),
+                                    nativeFileSystemPath(relativeLink),
+                                    linkError);
+    QVERIFY(!linkError);
+    std::filesystem::create_symlink(std::filesystem::path("missing.txt"),
+                                    nativeFileSystemPath(danglingLink),
+                                    linkError);
+    QVERIFY(!linkError);
+
+    FileBrowserModel model;
+    model.setCurrentPath(targetDirectory);
+    QVERIFY(model.canCopyEntriesToDirectory({sourceFile, sourceDirectory}, targetDirectory));
+    QVERIFY(model.copyEntriesToDirectory(
+        {sourceFile, QUrl::fromLocalFile(sourceFile).toString(), sourceDirectory},
+        targetDirectory));
+
+    const QString copiedFile = QDir(targetDirectory).absoluteFilePath(QStringLiteral("项目 计划.txt"));
+    const QString copiedDirectory = QDir(targetDirectory).absoluteFilePath(QStringLiteral("资料"));
+    QVERIFY(QFileInfo::exists(sourceFile));
+    QVERIFY(QFileInfo::exists(copiedFile));
+    QVERIFY(QFileInfo(copiedDirectory).isDir());
+    QVERIFY(QFileInfo::exists(QDir(copiedDirectory).absoluteFilePath(QStringLiteral("inner/note.txt"))));
+    const QString copiedRelativeLink = QDir(copiedDirectory).absoluteFilePath(QStringLiteral("note-link"));
+    const QString copiedDanglingLink = QDir(copiedDirectory).absoluteFilePath(QStringLiteral("missing-link"));
+    QVERIFY(QFileInfo(copiedRelativeLink).isSymLink());
+    QVERIFY(QFileInfo(copiedDanglingLink).isSymLink());
+    std::error_code readLinkError;
+    const std::filesystem::path relativeLinkTarget =
+        std::filesystem::read_symlink(nativeFileSystemPath(copiedRelativeLink), readLinkError);
+    QVERIFY(!readLinkError);
+    QCOMPARE(QString::fromStdString(relativeLinkTarget.generic_string()),
+             QStringLiteral("inner/note.txt"));
+    const std::filesystem::path danglingLinkTarget =
+        std::filesystem::read_symlink(nativeFileSystemPath(copiedDanglingLink), readLinkError);
+    QVERIFY(!readLinkError);
+    QCOMPARE(QString::fromStdString(danglingLinkTarget.generic_string()),
+             QStringLiteral("missing.txt"));
+    QCOMPARE(model.lastOperationPaths(), QStringList({copiedFile, copiedDirectory}));
+
+    QVERIFY(model.copyEntriesToDirectory({sourceFile, sourceDirectory}, targetDirectory));
+    QVERIFY(QFileInfo::exists(QDir(targetDirectory).absoluteFilePath(
+        QStringLiteral("项目 计划 副本.txt"))));
+    QVERIFY(QFileInfo(QDir(targetDirectory).absoluteFilePath(QStringLiteral("资料 副本"))).isDir());
+
+    const QString childDirectory = QDir(sourceDirectory).absoluteFilePath(QStringLiteral("inner"));
+    QVERIFY(!model.canCopyEntriesToDirectory({sourceDirectory}, childDirectory));
+    QVERIFY(!model.copyEntriesToDirectory({sourceDirectory}, childDirectory));
+    QVERIFY(model.lastErrorMessage().contains(QStringLiteral("自身内部")));
+    QVERIFY(model.lastOperationPaths().isEmpty());
+
+    QVERIFY(root.mkpath(QStringLiteral("source/Widget.app/Contents")));
+    const QString bundleDirectory = root.absoluteFilePath(QStringLiteral("source/Widget.app"));
+    const QString bundleContents = QDir(bundleDirectory).absoluteFilePath(QStringLiteral("Contents"));
+    QVERIFY(QFileInfo(bundleDirectory).isDir());
+#ifdef Q_OS_MACOS
+    QVERIFY(QFileInfo(bundleDirectory).isBundle());
+#endif
+    QVERIFY(!model.canCopyEntriesToDirectory({bundleDirectory}, bundleContents));
+    QVERIFY(!model.copyEntriesToDirectory({bundleDirectory}, bundleContents));
+    QVERIFY(model.lastErrorMessage().contains(QStringLiteral("自身内部")));
+}
+
+void FileBrowserModelTest::cleansPartialDirectoryAfterFailedCopy()
+{
+#ifndef Q_OS_UNIX
+    QSKIP("The failure fixture uses a Unix-domain socket.");
+#endif
+
+    QTemporaryDir temporaryDir(QStringLiteral("/tmp/StellarFinder-copy-XXXXXX"));
+    QVERIFY(temporaryDir.isValid());
+
+    QDir root(temporaryDir.path());
+    QVERIFY(root.mkpath(QStringLiteral("source/broken-folder")));
+    QVERIFY(root.mkdir(QStringLiteral("target")));
+
+    const QString sourceDirectory = root.absoluteFilePath(QStringLiteral("source/broken-folder"));
+    const QString targetDirectory = root.absoluteFilePath(QStringLiteral("target"));
+    QVERIFY(writeFileWithSize(QDir(sourceDirectory).absoluteFilePath(QStringLiteral("valid.txt")), 5));
+    const QString unreadablePath =
+        QDir(sourceDirectory).absoluteFilePath(QStringLiteral("unreadable.txt"));
+    QVERIFY(writeFileWithSize(unreadablePath, 5));
+    QVERIFY(QFile::setPermissions(unreadablePath, {}));
+
+    FileBrowserModel model;
+    const bool copied = model.copyEntriesToDirectory({sourceDirectory}, targetDirectory);
+    const bool restoredPermissions = QFile::setPermissions(
+        unreadablePath,
+        QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    QVERIFY(restoredPermissions);
+    QVERIFY(!copied);
+    QVERIFY(!QFileInfo::exists(
+        QDir(targetDirectory).absoluteFilePath(QStringLiteral("broken-folder"))));
 }
 
 void FileBrowserModelTest::pastesAndMovesClipboardFiles()

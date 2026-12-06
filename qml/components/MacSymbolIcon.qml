@@ -33,6 +33,13 @@ Item {
             "person.badge.key": "person.crop.circle.badge.checkmark",
             "list.clipboard": "list.bullet.rectangle",
             "arrow.up.arrow.down": "arrow.up.arrow.down.circle",
+            "arrow.up.arrow.down.circle": "arrow.up.arrow.down",
+            "arrow.up.arrow.down.square": "arrow.up.arrow.down",
+            "rectangle.leadinghalf.inset.filled": "sidebar.left",
+            "chevron.backward": "chevron.left",
+            "chevron.forward": "chevron.right",
+            "rectangle.stack": "rectangle.grid.1x2",
+            "chevron.up": "arrow.up",
             "house.fill": "house",
             "doc.text.fill": "doc.text",
             "arrow.down.circle.fill": "arrow.down.circle",
@@ -73,8 +80,8 @@ Item {
                   + "/"
                   + encodeURIComponent(root.fallbackSymbolName)
                 : ""
-        sourceSize.width: root.pointSize
-        sourceSize.height: root.pointSize
+        sourceSize.width: Math.max(1, Math.round(root.pointSize * Screen.devicePixelRatio))
+        sourceSize.height: Math.max(1, Math.round(root.pointSize * Screen.devicePixelRatio))
         fillMode: Image.PreserveAspectFit
         smooth: true
         cache: true

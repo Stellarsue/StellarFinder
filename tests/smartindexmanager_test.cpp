@@ -91,8 +91,10 @@ class SmartIndexManagerTest : public QObject
 private slots:
     void initTestCase();
     void scanIndexesFilesAndExtractsSearchableText();
+    void relationGraphUsesLocalFilesAndTypedLinks();
     void multiWordChineseQueryRanksCombinedMatchFirst();
     void recentTimeQueryExcludesOldFiles();
+    void backgroundSearchReplacesPendingQueryAndMatchesLiteralPercent();
     void duplicateInsightsExposeCleanupCandidates();
     void rescanRemovesDeletedFilesFromIndexAndSearch();
     void overlappingRescanRemovesDeletedChildFiles();
@@ -145,6 +147,70 @@ void SmartIndexManagerTest::scanIndexesFilesAndExtractsSearchableText()
         QStringLiteral("深空观测窗口")));
     QVERIFY(result.value(QStringLiteral("matchReason")).toString().contains(
         QStringLiteral("正文命中")));
+}
+
+void SmartIndexManagerTest::relationGraphUsesLocalFilesAndTypedLinks()
+{
+    QTemporaryDir temporaryDir;
+    QVERIFY(temporaryDir.isValid());
+
+    QDir fixtureRoot(temporaryDir.filePath(QStringLiteral("knowledge")));
+    QVERIFY(QDir().mkpath(fixtureRoot.filePath(QStringLiteral("project"))));
+    const QString firstPath = fixtureRoot.filePath(QStringLiteral("summary.md"));
+    const QString secondPath = fixtureRoot.filePath(QStringLiteral("project/copy.md"));
+    const QString similarPath = fixtureRoot.filePath(QStringLiteral("draft.md"));
+    QVERIFY(writeTextFile(firstPath, QStringLiteral("本机知识图谱的重复内容测试。")));
+    QVERIFY(writeTextFile(secondPath, QStringLiteral("本机知识图谱的重复内容测试。")));
+    QVERIFY(writeTextFile(similarPath,
+                          QStringLiteral("本机知识图谱的重复内容测试，另外附上修订版本。")));
+
+    SmartIndexManager manager(temporaryDir.filePath(QStringLiteral("database/smart.sqlite")));
+    manager.refreshRelationGraph(fixtureRoot.path());
+    QVERIFY(resultIndexForPath(manager.graphNodes(), firstPath) >= 0);
+
+    manager.startScan(fixtureRoot.path());
+    QTRY_VERIFY_WITH_TIMEOUT(!manager.scanning() && !manager.indexing(), 15000);
+    QVERIFY2(manager.lastErrorMessage().isEmpty(), qPrintable(manager.lastErrorMessage()));
+    manager.refreshRelationGraph(fixtureRoot.path());
+
+    const QVariantList nodes = manager.graphNodes();
+    const int folderIndex = resultIndexForPath(nodes, fixtureRoot.filePath(QStringLiteral("project")));
+    const int firstIndex = resultIndexForPath(nodes, firstPath);
+    const int secondIndex = resultIndexForPath(nodes, secondPath);
+    const int similarIndex = resultIndexForPath(nodes, similarPath);
+    QVERIFY(folderIndex >= 0);
+    QVERIFY(firstIndex >= 0);
+    QVERIFY(secondIndex >= 0);
+    QVERIFY(similarIndex >= 0);
+    QCOMPARE(nodes.at(folderIndex).toMap().value(QStringLiteral("kind")).toString(),
+             QStringLiteral("directory"));
+    QCOMPARE(nodes.at(firstIndex).toMap().value(QStringLiteral("kind")).toString(),
+             QStringLiteral("file"));
+
+    bool foundContainment = false;
+    bool foundFileType = false;
+    bool foundDuplicate = false;
+    bool foundSimilar = false;
+    for (const QVariant &value : manager.graphLinks()) {
+        const QVariantMap link = value.toMap();
+        const QString kind = link.value(QStringLiteral("kind")).toString();
+        const int from = link.value(QStringLiteral("from")).toInt();
+        const int to = link.value(QStringLiteral("to")).toInt();
+        foundContainment |= kind == QStringLiteral("contains")
+                            && from == folderIndex && to == secondIndex;
+        foundFileType |= kind == QStringLiteral("type")
+                         && (from == firstIndex || from == secondIndex);
+        foundDuplicate |= kind == QStringLiteral("duplicate")
+                          && ((from == firstIndex && to == secondIndex)
+                              || (from == secondIndex && to == firstIndex));
+        foundSimilar |= kind == QStringLiteral("similar")
+                        && ((from == firstIndex && to == similarIndex)
+                            || (from == similarIndex && to == firstIndex));
+    }
+    QVERIFY(foundContainment);
+    QVERIFY(foundFileType);
+    QVERIFY(foundDuplicate);
+    QVERIFY(foundSimilar);
 }
 
 void SmartIndexManagerTest::multiWordChineseQueryRanksCombinedMatchFirst()
@@ -223,6 +289,51 @@ void SmartIndexManagerTest::recentTimeQueryExcludesOldFiles()
     QCOMPARE(resultIndexForPath(results, oldPath), -1);
     QVERIFY(results.constFirst().toMap().value(QStringLiteral("matchReason")).toString().contains(
         QStringLiteral("时间符合")));
+
+    const QDate yesterday = QDate::currentDate().addDays(-1);
+    QVERIFY(setModificationTime(recentPath, QDateTime(yesterday, QTime(12, 0))));
+    manager.startScan(fixtureRoot.path());
+    QTRY_VERIFY_WITH_TIMEOUT(!manager.scanning() && !manager.indexing(), 15000);
+    manager.searchSemantic(QStringLiteral("昨天修改的文件"));
+    QCOMPARE(manager.semanticResults().size(), 1);
+    QCOMPARE(resultIndexForPath(manager.semanticResults(), recentPath), 0);
+}
+
+void SmartIndexManagerTest::backgroundSearchReplacesPendingQueryAndMatchesLiteralPercent()
+{
+    QTemporaryDir temporaryDir;
+    QVERIFY(temporaryDir.isValid());
+    const QString root = temporaryDir.filePath(QStringLiteral("fixture"));
+    QVERIFY(QDir().mkpath(root));
+    const QString percentPath = root + QStringLiteral("/progress.md");
+    QVERIFY(writeTextFile(percentPath, QStringLiteral("已完成 100%")));
+    QVERIFY(writeTextFile(root + QStringLiteral("/estimate.md"), QStringLiteral("预计完成 100 项")));
+
+    SmartIndexManager manager(temporaryDir.filePath(QStringLiteral("database/smart.sqlite")));
+    manager.scanFileNames(root);
+    QTRY_VERIFY_WITH_TIMEOUT(!manager.scanning(), 15000);
+    QCOMPARE(manager.scannedFileCount(), 2);
+    QCOMPARE(manager.indexedFileCount(), 0);
+    QVERIFY(!manager.indexing());
+
+    manager.startScan(root);
+    QTRY_VERIFY_WITH_TIMEOUT(!manager.scanning() && !manager.indexing(), 15000);
+
+    manager.searchSemanticInBackground(QStringLiteral("预计完成"));
+    QVERIFY(manager.semanticSearching());
+    manager.searchSemanticInBackground(QStringLiteral("100%"));
+    QTRY_VERIFY_WITH_TIMEOUT(!manager.semanticSearching(), 5000);
+    QVERIFY2(manager.semanticSearchError().isEmpty(), qPrintable(manager.semanticSearchError()));
+    QCOMPARE(manager.semanticQuery(), QStringLiteral("100%"));
+    QCOMPARE(manager.semanticResults().size(), 1);
+    QCOMPARE(resultIndexForPath(manager.semanticResults(), percentPath), 0);
+
+    manager.searchSemanticInBackground(QStringLiteral("完成"));
+    manager.searchSemanticInBackground(QString());
+    QVERIFY(!manager.semanticSearching());
+    QVERIFY(manager.semanticResults().isEmpty());
+    QCoreApplication::processEvents();
+    QVERIFY(manager.semanticResults().isEmpty());
 }
 
 void SmartIndexManagerTest::duplicateInsightsExposeCleanupCandidates()

@@ -12,7 +12,7 @@ Item {
     property color accentColor: "#0A84FF"
     property color successColor: "#248A3D"
     property color warningColor: "#9A6700"
-    property color insightColor: "#7657D6"
+    property color insightColor: Application.styleHints.colorScheme === Qt.Dark ? "#AB95F5" : "#7657D6"
     property color primaryTextColor: "#202124"
     property color secondaryTextColor: "#6E7078"
     property color tertiaryTextColor: "#9EA1A9"
@@ -22,13 +22,12 @@ Item {
 
     signal scanRequested(string path)
     signal searchRequested(string query)
+    signal directoryOpened()
+    signal operationError(string message)
 
-    readonly property bool hasIndex: indexManager && indexManager.indexedFileCount > 0
-    readonly property int issueCategoryCount: indexManager
-                                              ? (indexManager.duplicateFileCount > 0 ? 1 : 0)
-                                                + (indexManager.messyFileCount > 0 ? 1 : 0)
-                                                + (indexManager.largeFileCount > 0 ? 1 : 0)
-                                              : 0
+    readonly property bool hasIndex: !!indexManager && indexManager.indexedFileCount > 0
+    readonly property bool scanning: !!indexManager && (indexManager.scanning || indexManager.indexing)
+    readonly property var candidates: indexManager ? indexManager.cleanupCandidates : []
 
     implicitHeight: discoveryColumn.implicitHeight
 
@@ -37,32 +36,31 @@ Item {
     }
 
     function summaryCards() {
-        if (!root.indexManager)
+        if (!root.hasIndex)
             return []
+
+        const manager = root.indexManager
         return [
             {
-                key: "duplicate",
                 title: "重复内容",
-                value: root.indexManager.duplicateFileCount + " 个文件",
-                detail: root.indexManager.duplicateGroupCount + " 组内容完全相同",
+                value: manager.duplicateFileCount + " 个文件",
+                detail: manager.duplicateGroupCount + " 组内容相同",
                 symbol: "doc.on.doc",
                 color: root.warningColor
             },
             {
-                key: "messy",
                 title: "命名待整理",
-                value: root.indexManager.messyFileCount + " 个文件",
-                detail: "副本、draft、final 或截屏类名称",
+                value: manager.messyFileCount + " 个文件",
+                detail: "副本、临时稿或截屏类名称",
                 symbol: "text.badge.xmark",
                 color: root.accentColor
             },
             {
-                key: "large",
                 title: "大型文件",
-                value: root.indexManager.largeFileCount + " 个文件",
-                detail: root.indexManager.largeFileBytes > 0
-                        ? ("合计 " + root.indexManager.formatBytes(root.indexManager.largeFileBytes))
-                        : "超过 100 MB 的文件会显示在这里",
+                value: manager.largeFileCount + " 个文件",
+                detail: manager.largeFileBytes > 0
+                        ? "合计 " + manager.formatBytes(manager.largeFileBytes)
+                        : "暂无超过 100 MB 的文件",
                 symbol: "externaldrive",
                 color: root.insightColor
             }
@@ -77,39 +75,55 @@ Item {
         return root.accentColor
     }
 
+    function symbolForReason(reasonKey) {
+        if (reasonKey === "duplicate")
+            return "doc.on.doc"
+        if (reasonKey === "large")
+            return "externaldrive"
+        return "pencil"
+    }
+
+    function openItem(path, directory) {
+        if (!root.browser)
+            return
+        if (!root.browser.openPath(path))
+            root.operationError(root.browser.lastErrorMessage)
+        else if (directory)
+            root.directoryOpened()
+    }
+
     ColumnLayout {
         id: discoveryColumn
         width: parent.width
-        spacing: 16
+        spacing: 14
 
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: discoveryHero.implicitHeight + 36
-            radius: 14
+            implicitHeight: headerColumn.implicitHeight + 32
+            radius: 12
             color: root.surfaceColor
             border.color: root.borderColor
 
             ColumnLayout {
-                id: discoveryHero
+                id: headerColumn
                 anchors.fill: parent
-                anchors.margins: 18
-                spacing: 10
+                anchors.margins: 16
+                spacing: 12
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 12
+                    spacing: 10
 
                     Rectangle {
-                        Layout.preferredWidth: 40
-                        Layout.preferredHeight: 40
-                        radius: 11
-                        color: root.withAlpha(root.warningColor, 0.11)
+                        Layout.preferredWidth: 36
+                        Layout.preferredHeight: 36
+                        radius: 9
+                        color: root.withAlpha(root.warningColor, 0.12)
 
                         MacSymbolIcon {
                             anchors.centerIn: parent
                             width: 18
                             height: 18
-                            pointSize: 18
                             symbolName: "wand.and.stars"
                             tintColor: root.warningColor
                         }
@@ -120,11 +134,8 @@ Item {
                         spacing: 3
 
                         Label {
-                            text: root.hasIndex
-                                  ? (root.issueCategoryCount > 0
-                                     ? ("发现 " + root.issueCategoryCount + " 类整理线索")
-                                     : "当前资料很整洁")
-                                  : "分析一个文件夹，获得真实整理建议"
+                            Layout.fillWidth: true
+                            text: "整理建议"
                             font.pixelSize: 20
                             font.weight: Font.DemiBold
                             color: root.primaryTextColor
@@ -132,35 +143,75 @@ Item {
 
                         Label {
                             Layout.fillWidth: true
-                            text: root.hasIndex
-                                  ? (root.indexManager.potentialCleanupBytes > 0
-                                     ? ("重复内容预计最多可释放 "
-                                        + root.indexManager.formatBytes(root.indexManager.potentialCleanupBytes)
-                                        + "；删除前请逐项确认。")
-                                     : "这里仅给出线索，不会自动删除或移动任何文件。")
-                                  : "StellarFinder 会检查重复内容、大文件和容易混淆的命名。"
+                            text: root.indexManager && root.indexManager.potentialCleanupBytes > 0
+                                  ? "重复内容预计可释放 "
+                                    + root.indexManager.formatBytes(root.indexManager.potentialCleanupBytes)
+                                    + "。打开文件确认后再整理。"
+                                  : "查找内容重复、命名易混淆和占用空间较大的文件。"
                             wrapMode: Text.Wrap
                             font.pixelSize: 12
                             color: root.secondaryTextColor
                         }
                     }
+                }
 
-                    Button {
-                        text: root.hasIndex ? "重新分析当前文件夹" : "分析当前文件夹"
-                        highlighted: !root.hasIndex
-                        enabled: root.browser && root.indexManager
-                                 && !root.indexManager.scanning && !root.indexManager.indexing
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    MacSymbolIcon {
+                        Layout.preferredWidth: 15
+                        Layout.preferredHeight: 15
+                        symbolName: "folder"
+                        tintColor: root.secondaryTextColor
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        readonly property string folderPath: root.scanning
+                                                             ? root.indexManager.currentRootPath
+                                                             : (root.browser ? root.browser.currentPath : "")
+                        text: (root.scanning ? "分析范围 · " : "当前文件夹 · ") + folderPath
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                        font.pixelSize: 12
+                        color: root.secondaryTextColor
+                        HoverHandler { id: folderHover }
+                        ToolTip.visible: folderHover.hovered && folderPath.length > 0
+                        ToolTip.delay: 500
+                        ToolTip.text: folderPath
+                    }
+
+                    SettingsButton {
+                        text: root.scanning ? "正在分析…" : "分析当前文件夹"
+                        prominent: !root.hasIndex && !root.scanning
+                        accentColor: root.accentColor
+                        enabled: !!root.browser && !!root.indexManager && !root.scanning
+                                 && root.browser.currentPath.length > 0
                         onClicked: root.scanRequested(root.browser.currentPath)
                     }
+                }
+
+                Label {
+                    readonly property string errorMessage: root.indexManager ? root.indexManager.lastErrorMessage : ""
+                    visible: errorMessage.length > 0
+                    Layout.fillWidth: true
+                    text: errorMessage
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    font.pixelSize: 12
+                    color: root.warningColor
                 }
             }
         }
 
         GridLayout {
+            visible: root.hasIndex
             Layout.fillWidth: true
-            columns: width > 820 ? 3 : 1
-            rowSpacing: 12
-            columnSpacing: 12
+            columns: width >= 570 ? 3 : 1
+            uniformCellWidths: true
+            rowSpacing: 8
+            columnSpacing: 10
 
             Repeater {
                 model: root.summaryCards()
@@ -170,23 +221,25 @@ Item {
                     required property var modelData
 
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 126
-                    radius: 12
+                    Layout.minimumWidth: 0
+                    implicitHeight: summaryContent.implicitHeight + 24
+                    radius: 10
                     color: root.surfaceColor
                     border.color: root.borderColor
 
                     ColumnLayout {
+                        id: summaryContent
                         anchors.fill: parent
-                        anchors.margins: 15
-                        spacing: 6
+                        anchors.margins: 12
+                        spacing: 5
 
                         RowLayout {
                             Layout.fillWidth: true
+                            spacing: 6
 
                             MacSymbolIcon {
-                                Layout.preferredWidth: 16
-                                Layout.preferredHeight: 16
-                                pointSize: 16
+                                Layout.preferredWidth: 15
+                                Layout.preferredHeight: 15
                                 symbolName: summaryCard.modelData.symbol
                                 tintColor: summaryCard.modelData.color
                             }
@@ -196,13 +249,15 @@ Item {
                                 text: summaryCard.modelData.title
                                 font.pixelSize: 12
                                 font.weight: Font.DemiBold
-                                color: summaryCard.modelData.color
+                                color: root.secondaryTextColor
                             }
                         }
 
                         Label {
+                            Layout.fillWidth: true
                             text: summaryCard.modelData.value
-                            font.pixelSize: 21
+                            elide: Text.ElideRight
+                            font.pixelSize: 19
                             font.weight: Font.DemiBold
                             color: root.primaryTextColor
                         }
@@ -210,7 +265,7 @@ Item {
                         Label {
                             Layout.fillWidth: true
                             text: summaryCard.modelData.detail
-                            wrapMode: Text.Wrap
+                            elide: Text.ElideRight
                             font.pixelSize: 11
                             color: root.secondaryTextColor
                         }
@@ -221,83 +276,80 @@ Item {
 
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: candidateColumn.implicitHeight + 32
-            radius: 13
+            implicitHeight: candidateColumn.implicitHeight + 24
+            radius: 12
             color: root.surfaceColor
             border.color: root.borderColor
 
             ColumnLayout {
                 id: candidateColumn
                 anchors.fill: parent
-                anchors.margins: 16
-                spacing: 10
+                anchors.margins: 12
+                spacing: 4
 
                 RowLayout {
                     Layout.fillWidth: true
+                    Layout.margins: 4
 
                     Label {
                         Layout.fillWidth: true
-                        text: "优先建议（最多 12 条）"
-                        font.pixelSize: 16
+                        text: "待查看的文件"
+                        font.pixelSize: 15
                         font.weight: Font.DemiBold
                         color: root.primaryTextColor
                     }
 
                     Label {
-                        text: "优先展示重复内容，其次是混乱命名和大型文件"
+                        visible: root.candidates.length > 0
+                        text: "显示 " + root.candidates.length + " 条优先建议"
                         font.pixelSize: 11
-                        color: root.tertiaryTextColor
+                        color: root.secondaryTextColor
                     }
                 }
 
                 Repeater {
-                    model: root.indexManager ? root.indexManager.cleanupCandidates : []
+                    model: root.candidates
 
                     delegate: Rectangle {
                         id: candidateRow
                         required property var modelData
+                        readonly property color reasonColor: root.colorForReason(modelData.reasonKey)
 
                         Layout.fillWidth: true
-                        implicitHeight: candidateInfo.implicitHeight + 22
-                        radius: 9
-                        color: candidateMouse.containsMouse ? root.subtleColor : "transparent"
-                        border.color: candidateMouse.containsMouse
-                                      ? root.withAlpha(root.colorForReason(candidateRow.modelData.reasonKey), 0.28)
-                                      : root.borderColor
+                        implicitHeight: candidateInfo.implicitHeight + 16
+                        radius: 7
+                        color: candidateHover.hovered ? root.subtleColor : "transparent"
+                        HoverHandler { id: candidateHover }
 
                         RowLayout {
                             id: candidateInfo
                             anchors.fill: parent
-                            anchors.margins: 11
-                            spacing: 11
+                            anchors.margins: 8
+                            spacing: 9
 
                             Rectangle {
-                                Layout.preferredWidth: 34
-                                Layout.preferredHeight: 34
-                                radius: 9
-                                color: root.withAlpha(
-                                           root.colorForReason(candidateRow.modelData.reasonKey), 0.11)
+                                Layout.preferredWidth: 30
+                                Layout.preferredHeight: 30
+                                radius: 7
+                                color: root.withAlpha(candidateRow.reasonColor, 0.12)
 
                                 MacSymbolIcon {
                                     anchors.centerIn: parent
-                                    width: 16
-                                    height: 16
-                                    pointSize: 16
-                                    symbolName: candidateRow.modelData.reasonKey === "duplicate"
-                                                ? "doc.on.doc"
-                                                : (candidateRow.modelData.reasonKey === "large"
-                                                   ? "externaldrive" : "pencil")
-                                    tintColor: root.colorForReason(candidateRow.modelData.reasonKey)
+                                    width: 15
+                                    height: 15
+                                    symbolName: root.symbolForReason(candidateRow.modelData.reasonKey)
+                                    tintColor: candidateRow.reasonColor
                                 }
                             }
 
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 3
+                                spacing: 2
 
                                 Label {
                                     Layout.fillWidth: true
                                     text: candidateRow.modelData.name
+                                    textFormat: Text.PlainText
                                     elide: Text.ElideMiddle
                                     font.pixelSize: 13
                                     font.weight: Font.Medium
@@ -306,72 +358,65 @@ Item {
 
                                 Label {
                                     Layout.fillWidth: true
-                                    text: candidateRow.modelData.reason + " · "
-                                          + candidateRow.modelData.sizeText
+                                    text: candidateRow.modelData.reason + " · " + candidateRow.modelData.sizeText
                                     elide: Text.ElideRight
                                     font.pixelSize: 11
-                                    color: root.colorForReason(candidateRow.modelData.reasonKey)
+                                    color: root.secondaryTextColor
                                 }
 
                                 Label {
                                     Layout.fillWidth: true
                                     text: candidateRow.modelData.directoryPath
+                                    textFormat: Text.PlainText
                                     elide: Text.ElideMiddle
-                                    font.pixelSize: 10
-                                    color: root.tertiaryTextColor
+                                    font.pixelSize: 11
+                                    color: root.secondaryTextColor
                                 }
+
+                                HoverHandler { id: candidatePathHover }
+                                ToolTip.visible: candidatePathHover.hovered
+                                ToolTip.delay: 500
+                                ToolTip.text: candidateRow.modelData.path
                             }
 
-                            Button {
+                            SettingsButton {
                                 text: "打开"
-                                onClicked: {
-                                    if (root.browser)
-                                        root.browser.openPath(candidateRow.modelData.path)
-                                }
+                                implicitWidth: 52
+                                accentColor: root.accentColor
+                                Accessible.name: "打开 " + candidateRow.modelData.name
+                                onClicked: root.openItem(candidateRow.modelData.path, false)
                             }
 
-                            Button {
+                            SettingsButton {
                                 text: "查看位置"
-                                onClicked: {
-                                    if (root.browser)
-                                        root.browser.openPath(candidateRow.modelData.directoryPath)
-                                }
+                                accentColor: root.accentColor
+                                Accessible.name: "查看 " + candidateRow.modelData.name + " 所在文件夹"
+                                onClicked: root.openItem(candidateRow.modelData.directoryPath, true)
                             }
-                        }
-
-                        MouseArea {
-                            id: candidateMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            acceptedButtons: Qt.NoButton
                         }
                     }
                 }
 
-                ColumnLayout {
+                RowLayout {
+                    visible: root.candidates.length === 0
                     Layout.fillWidth: true
-                    Layout.topMargin: 12
-                    Layout.bottomMargin: 12
-                    spacing: 8
-                    visible: !root.indexManager || root.indexManager.cleanupCandidates.length === 0
+                    Layout.margins: 8
+                    spacing: 9
 
                     MacSymbolIcon {
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 28
-                        pointSize: 28
-                        symbolName: root.hasIndex ? "checkmark.circle.fill" : "sparkles"
-                        tintColor: root.hasIndex ? root.successColor : root.accentColor
+                        Layout.preferredWidth: 18
+                        Layout.preferredHeight: 18
+                        symbolName: root.hasIndex && !root.scanning ? "checkmark.circle" : "doc.text.magnifyingglass"
+                        tintColor: root.hasIndex && !root.scanning ? root.successColor : root.accentColor
                     }
 
                     Label {
                         Layout.fillWidth: true
-                        text: root.hasIndex
-                              ? "暂未发现明显的整理线索"
-                              : "完成一次当前文件夹分析后，这里会出现可执行的整理线索"
-                        horizontalAlignment: Text.AlignHCenter
+                        text: root.scanning ? "分析结束后会更新整理建议。"
+                              : (root.hasIndex ? "当前索引中暂无整理建议。"
+                                               : "分析一个文件夹后，建议会显示在这里。")
                         wrapMode: Text.Wrap
-                        font.pixelSize: 13
+                        font.pixelSize: 12
                         color: root.secondaryTextColor
                     }
                 }

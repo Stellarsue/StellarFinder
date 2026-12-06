@@ -9,6 +9,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Qt6 6.11 REQUIRED COMPONENTS Quick QuickControls2 Sql Widgets Network)
+find_package(SQLite3 REQUIRED)
+if(TARGET SQLite3::SQLite3)
+    set(STELLARFINDER_SQLITE_TARGET SQLite3::SQLite3)
+else()
+    set(STELLARFINDER_SQLITE_TARGET SQLite::SQLite3)
+endif()
 
 qt_standard_project_setup(REQUIRES 6.11)
 
@@ -17,11 +23,18 @@ qt_add_executable(StellarFinder
     src/columnbrowsermodel.cpp
     src/filebrowsermodel.cpp
     src/fileiconprovider.cpp
+    src/globalsearchmanager.cpp
     src/licensemanager.cpp
+    src/macairdrop.mm
     src/macwindowstylehelper.mm
     src/macsymbolimageprovider.mm
+    src/quicksearchcache.cpp
     src/sidebarmodel.cpp
     src/smartindexmanager.cpp
+    src/storagecleanupchanges.cpp
+    src/storagecleanupindex.cpp
+    src/storagecleanupindex.h
+    src/storagecleanupmanager.cpp
 )
 
 target_include_directories(StellarFinder PRIVATE src)
@@ -35,9 +48,12 @@ qt_add_qml_module(StellarFinder
         qml/components/FinderGalleryView.qml
         qml/components/FinderModeSwitcher.qml
         qml/components/FinderNavigationControl.qml
+        qml/components/FinderSearchField.qml
         qml/components/FinderSortHeader.qml
         qml/components/FinderToolButton.qml
+        qml/components/LocalSearchPage.qml
         qml/components/MacSymbolIcon.qml
+        qml/components/EverythingSearch.qml
         qml/components/SettingsButton.qml
         qml/components/SettingsComboBox.qml
         qml/components/SettingsRadioButton.qml
@@ -45,15 +61,18 @@ qt_add_qml_module(StellarFinder
         qml/components/SettingsSwitch.qml
         qml/components/SmartDashboard.qml
         qml/components/SmartDiscoveries.qml
+        qml/components/StorageCleanup.qml
     SOURCES
         src/columnbrowsermodel.h
         src/filebrowsermodel.h
         src/fileiconprovider.h
+        src/globalsearchmanager.h
         src/licensemanager.h
         src/macwindowstylehelper.h
         src/macsymbolimageprovider.h
         src/sidebarmodel.h
         src/smartindexmanager.h
+        src/storagecleanupmanager.h
 )
 
 target_link_libraries(StellarFinder
@@ -63,6 +82,7 @@ target_link_libraries(StellarFinder
         Qt6::Sql
         Qt6::Widgets
         Qt6::Network
+        ${STELLARFINDER_SQLITE_TARGET}
 )
 
 if(BUILD_TESTING)
@@ -72,6 +92,7 @@ if(BUILD_TESTING)
         tests/filebrowsermodel_test.cpp
         src/filebrowsermodel.cpp
         src/filebrowsermodel.h
+        src/macairdrop.mm
     )
     target_include_directories(StellarFinderFileBrowserModelTests PRIVATE src)
     target_link_libraries(StellarFinderFileBrowserModelTests
@@ -91,6 +112,7 @@ if(BUILD_TESTING)
 
     add_executable(StellarFinderSmartIndexManagerTests
         tests/smartindexmanager_test.cpp
+        src/quicksearchcache.cpp
         src/smartindexmanager.cpp
         src/smartindexmanager.h
     )
@@ -100,6 +122,7 @@ if(BUILD_TESTING)
             Qt6::Test
             Qt6::Sql
             Qt6::Widgets
+            ${STELLARFINDER_SQLITE_TARGET}
     )
 
     add_test(
@@ -110,17 +133,70 @@ if(BUILD_TESTING)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 60
     )
+
+    add_executable(StellarFinderGlobalSearchManagerTests
+        tests/globalsearchmanager_test.cpp
+        src/globalsearchmanager.cpp
+        src/globalsearchmanager.h
+        src/quicksearchcache.cpp
+    )
+    target_include_directories(StellarFinderGlobalSearchManagerTests PRIVATE src)
+    target_link_libraries(StellarFinderGlobalSearchManagerTests
+        PRIVATE
+            Qt6::Sql
+            Qt6::Test
+            Qt6::Widgets
+            ${STELLARFINDER_SQLITE_TARGET}
+    )
+
+    add_test(
+        NAME globalsearchmanager
+        COMMAND StellarFinderGlobalSearchManagerTests
+    )
+    set_tests_properties(globalsearchmanager PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 30
+    )
+
+    add_executable(StellarFinderStorageCleanupManagerTests
+        tests/storagecleanupmanager_test.cpp
+        src/storagecleanupchanges.cpp
+        src/storagecleanupindex.cpp
+        src/storagecleanupindex.h
+        src/storagecleanupmanager.cpp
+        src/storagecleanupmanager.h
+    )
+    target_include_directories(StellarFinderStorageCleanupManagerTests PRIVATE src)
+    target_link_libraries(StellarFinderStorageCleanupManagerTests
+        PRIVATE
+            Qt6::Test
+            Qt6::Widgets
+    )
+
+    add_test(
+        NAME storagecleanupmanager
+        COMMAND StellarFinderStorageCleanupManagerTests
+    )
+    set_tests_properties(storagecleanupmanager PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 30
+    )
 endif()
 
 if(APPLE)
     find_library(APPKIT_FRAMEWORK AppKit REQUIRED)
-    target_link_libraries(StellarFinder PRIVATE ${APPKIT_FRAMEWORK})
+    find_library(CORESERVICES_FRAMEWORK CoreServices REQUIRED)
+    target_link_libraries(StellarFinder PRIVATE ${APPKIT_FRAMEWORK} ${CORESERVICES_FRAMEWORK})
+    if(BUILD_TESTING)
+        target_link_libraries(StellarFinderFileBrowserModelTests PRIVATE ${APPKIT_FRAMEWORK})
+        target_link_libraries(StellarFinderStorageCleanupManagerTests PRIVATE ${CORESERVICES_FRAMEWORK})
+    endif()
     set(STELLARFINDER_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/StellarFinder.icns")
     target_sources(StellarFinder PRIVATE "${STELLARFINDER_APP_ICON}")
     set_source_files_properties("${STELLARFINDER_APP_ICON}" PROPERTIES
         MACOSX_PACKAGE_LOCATION "Resources"
     )
-    set_source_files_properties(src/macwindowstylehelper.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    set_source_files_properties(src/macairdrop.mm src/macwindowstylehelper.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_source_files_properties(src/macsymbolimageprovider.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endif()
 

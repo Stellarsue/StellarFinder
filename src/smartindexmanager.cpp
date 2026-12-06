@@ -1,4 +1,5 @@
 #include "smartindexmanager.h"
+#include "quicksearchcache.h"
 
 #include <algorithm>
 #include <utility>
@@ -27,7 +28,7 @@ constexpr qint64 kMaxTextExtractBytes = 1024 * 1024;
 constexpr qint64 kMaxHashFileBytes = 16 * 1024 * 1024;
 constexpr int kBatchSize = 4;
 constexpr int kScanBatchSize = 4;
-constexpr int kSemanticResultLimit = 18;
+constexpr int kSemanticResultLimit = 50;
 constexpr int kFileSearchResultLimit = 200;
 constexpr qint64 kLargeFileThresholdBytes = 100LL * 1024LL * 1024LL;
 
@@ -118,8 +119,10 @@ QStringList tokenizeQuery(const QString &query)
         QStringLiteral("中的"),         QStringLiteral("文件"),
         QStringLiteral("资料"),         QStringLiteral("文档"),
         QStringLiteral("某个"),         QStringLiteral("一个"),
-        QStringLiteral("今天"),         QStringLiteral("本周"),
-        QStringLiteral("上周"),         QStringLiteral("今年"),
+        QStringLiteral("今天"),         QStringLiteral("昨天"),
+        QStringLiteral("本周"),         QStringLiteral("上周"),
+        QStringLiteral("本月"),         QStringLiteral("上个月"),
+        QStringLiteral("上月"),         QStringLiteral("今年"),
         QStringLiteral("去年"),         QStringLiteral("请"),
         QStringLiteral("的"),
     };
@@ -143,6 +146,8 @@ QStringList tokenizeQuery(const QString &query)
                                 }),
                  tokens.end());
     tokens.removeDuplicates();
+    if (tokens.size() > 16)
+        tokens.resize(16);
     return tokens;
 }
 
@@ -163,7 +168,7 @@ QueryTimeRange timeRangeForQuery(const QString &query)
         "(?:最近|过去)\\s*(\\d+)\\s*(天|日|周|个月|月)"));
     const QRegularExpressionMatch rollingMatch = rollingExpression.match(query);
     if (rollingMatch.hasMatch()) {
-        const int amount = qMax(1, rollingMatch.captured(1).toInt());
+        const int amount = qBound(1LL, rollingMatch.captured(1).toLongLong(), 3650LL);
         const QString unit = rollingMatch.captured(2);
         QDateTime start = now;
         if (unit == QStringLiteral("周")) {
@@ -179,6 +184,24 @@ QueryTimeRange timeRangeForQuery(const QString &query)
 
     if (query.contains(QStringLiteral("今天"))) {
         range.startUtc = normalizedTimestamp(QDateTime(now.date(), QTime(0, 0), zone).toUTC());
+        return range;
+    }
+
+    if (query.contains(QStringLiteral("昨天"))) {
+        range.startUtc = normalizedTimestamp(now.date().addDays(-1).startOfDay(zone));
+        range.endUtc = normalizedTimestamp(now.date().startOfDay(zone));
+        return range;
+    }
+
+    if (query.contains(QStringLiteral("上个月")) || query.contains(QStringLiteral("上月"))
+        || query.contains(QStringLiteral("本月"))) {
+        const QDate monthStart(now.date().year(), now.date().month(), 1);
+        if (query.contains(QStringLiteral("本月"))) {
+            range.startUtc = normalizedTimestamp(monthStart.startOfDay(zone));
+        } else {
+            range.startUtc = normalizedTimestamp(monthStart.addMonths(-1).startOfDay(zone));
+            range.endUtc = normalizedTimestamp(monthStart.startOfDay(zone));
+        }
         return range;
     }
 
@@ -242,9 +265,17 @@ QString makePreviewSnippet(const QString &text, const QStringList &tokens)
     return start > 0 ? QStringLiteral("…") + snippet : snippet;
 }
 
-struct DirectoryAggregate {
-    int fileCount = 0;
-    qint64 totalBytes = 0;
+struct GraphFile {
+    QString path;
+    QString name;
+    QString directoryPath;
+    QString suffix;
+    QString kind;
+    QString contentHash;
+    QString textSample;
+    QString modifiedAt;
+    int extractedCharCount = 0;
+    qint64 sizeBytes = 0;
 };
 
 QVariantMap makeGraphNode(const QString &title,
@@ -253,7 +284,9 @@ QVariantMap makeGraphNode(const QString &title,
                           qreal y,
                           int size,
                           const QString &color,
-                          const QString &border)
+                          const QString &border,
+                          const QString &kind = QString(),
+                          const QString &path = QString())
 {
     QVariantMap node;
     node.insert(QStringLiteral("title"), title);
@@ -263,7 +296,58 @@ QVariantMap makeGraphNode(const QString &title,
     node.insert(QStringLiteral("size"), size);
     node.insert(QStringLiteral("color"), color);
     node.insert(QStringLiteral("border"), border);
+    node.insert(QStringLiteral("kind"), kind);
+    node.insert(QStringLiteral("path"), path);
     return node;
+}
+
+QVariantMap makeGraphLink(int from, int to, const QString &kind)
+{
+    return {{QStringLiteral("from"), from},
+            {QStringLiteral("to"), to},
+            {QStringLiteral("kind"), kind}};
+}
+
+QSet<QString> contentShingles(const QString &text)
+{
+    QSet<QString> shingles;
+    QString segment;
+    const auto appendSegment = [&shingles, &segment]() {
+        if (segment.size() >= 3) {
+            for (int index = 0; index + 3 <= segment.size(); ++index) {
+                shingles.insert(segment.mid(index, 3));
+            }
+        }
+        segment.clear();
+    };
+
+    for (const QChar character : text.toLower()) {
+        if (character.isLetterOrNumber()) {
+            segment.append(character);
+        } else {
+            appendSegment();
+        }
+    }
+    appendSegment();
+    return shingles;
+}
+
+bool hasSimilarContent(const QString &leftText, const QString &rightText)
+{
+    const QSet<QString> left = contentShingles(leftText);
+    const QSet<QString> right = contentShingles(rightText);
+    if (left.size() < 8 || right.size() < 8) {
+        return false;
+    }
+
+    int sharedCount = 0;
+    for (const QString &shingle : left) {
+        if (right.contains(shingle)) {
+            ++sharedCount;
+        }
+    }
+    return sharedCount >= 8
+           && static_cast<qreal>(sharedCount) / qMin(left.size(), right.size()) >= 0.55;
 }
 
 } // namespace
@@ -288,6 +372,7 @@ SmartIndexManager::SmartIndexManager(const QString &databasePath, QObject *paren
     connect(&m_batchTimer, &QTimer::timeout, this, &SmartIndexManager::processNextBatch);
     m_scanTimer.setInterval(0);
     connect(&m_scanTimer, &QTimer::timeout, this, &SmartIndexManager::processNextScanBatch);
+    m_semanticSearchPool.setMaxThreadCount(1);
 
     if (openDatabase()) {
         refreshSummaryData();
@@ -307,6 +392,8 @@ SmartIndexManager::SmartIndexManager(const QString &databasePath, QObject *paren
 
 SmartIndexManager::~SmartIndexManager()
 {
+    cancelSemanticSearch();
+    m_semanticSearchPool.waitForDone();
     releaseOperationLock();
     const QString connectionName = m_connectionName;
     if (m_database.isValid()) {
@@ -535,6 +622,21 @@ QVariantList SmartIndexManager::semanticResults() const
     return m_semanticResults;
 }
 
+bool SmartIndexManager::semanticSearching() const
+{
+    return bool(m_semanticSearchCancelled);
+}
+
+bool SmartIndexManager::semanticResultsTruncated() const
+{
+    return m_semanticResultsTruncated;
+}
+
+QString SmartIndexManager::semanticSearchError() const
+{
+    return m_semanticSearchError;
+}
+
 QVariantList SmartIndexManager::fileSearchResults() const
 {
     return m_fileSearchResults;
@@ -582,6 +684,16 @@ void SmartIndexManager::indexHomeDirectory()
 
 void SmartIndexManager::startScan(const QString &rootPath)
 {
+    scanDirectory(rootPath, true);
+}
+
+void SmartIndexManager::scanFileNames(const QString &rootPath)
+{
+    scanDirectory(rootPath, false);
+}
+
+void SmartIndexManager::scanDirectory(const QString &rootPath, bool includeContent)
+{
     const QString normalizedRootPath = normalizeDirectoryPath(rootPath);
     if (normalizedRootPath.isEmpty()) {
         setLastErrorMessage(QStringLiteral("无法开始扫描：目录无效。"));
@@ -626,7 +738,7 @@ void SmartIndexManager::startScan(const QString &rootPath)
     m_currentRunIndexedCount = 0;
     m_currentRunExtractedTextCount = 0;
     m_lastIndexedPath.clear();
-    m_contentIndexingEnabled = normalizedRootPath != QDir::rootPath();
+    m_contentIndexingEnabled = includeContent && normalizedRootPath != QDir::rootPath();
     m_runHadDatabaseError = false;
     setLastErrorMessage({});
 
@@ -662,7 +774,7 @@ void SmartIndexManager::startScan(const QString &rootPath)
 
     setStatusText(m_contentIndexingEnabled
                       ? QStringLiteral("正在准备分析 %1 中的资料。").arg(normalizedRootPath)
-                      : QStringLiteral("正在准备扫描 %1（全盘扫描仅建立文件清单）。")
+                      : QStringLiteral("正在准备扫描 %1，建立文件清单。")
                             .arg(normalizedRootPath));
     setScanning(true);
     m_scanTimer.start();
@@ -698,7 +810,8 @@ void SmartIndexManager::stopScan()
 void SmartIndexManager::refreshSummary()
 {
     refreshSummaryData();
-    updateSemanticResults(loadSemanticResults(m_semanticQuery));
+    if (!m_semanticQuery.isEmpty())
+        searchSemanticInBackground(m_semanticQuery);
     if (!m_graphFocusPath.isEmpty()) {
         refreshRelationGraph(m_graphFocusPath);
     }
@@ -733,13 +846,51 @@ void SmartIndexManager::setFileSearchQuery(const QString &query)
 
 void SmartIndexManager::searchSemantic(const QString &query)
 {
+    cancelSemanticSearch();
     setSemanticQuery(query);
-    if (!openDatabase()) {
-        updateSemanticResults({});
+    const std::atomic_bool cancelled{false};
+    publishSemanticResults(loadSemanticResults(m_databasePath, m_semanticQuery, cancelled));
+}
+
+void SmartIndexManager::searchSemanticInBackground(const QString &query)
+{
+    cancelSemanticSearch();
+    setSemanticQuery(query);
+    if (m_semanticQuery.isEmpty()) {
+        publishSemanticResults({});
         return;
     }
 
-    updateSemanticResults(loadSemanticResults(m_semanticQuery));
+    const auto cancelled = std::make_shared<std::atomic_bool>(false);
+    m_semanticSearchCancelled = cancelled;
+    publishSemanticResults({});
+    m_semanticSearchPool.start([this, path = m_databasePath, queryText = m_semanticQuery, cancelled] {
+        auto result = loadSemanticResults(path, queryText, *cancelled);
+        if (cancelled->load())
+            return;
+        QMetaObject::invokeMethod(this, [this, cancelled, result = std::move(result)]() mutable {
+            if (cancelled->load())
+                return;
+            m_semanticSearchCancelled.reset();
+            publishSemanticResults(std::move(result));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void SmartIndexManager::cancelSemanticSearch()
+{
+    if (m_semanticSearchCancelled)
+        m_semanticSearchCancelled->store(true);
+    m_semanticSearchCancelled.reset();
+    m_semanticSearchPool.clear();
+}
+
+void SmartIndexManager::publishSemanticResults(SemanticSearchResult result)
+{
+    m_semanticSearchError = std::move(result.error);
+    m_semanticResultsTruncated = result.truncated;
+    updateSemanticResults(result.rows);
+    emit semanticSearchStateChanged();
 }
 
 void SmartIndexManager::searchFiles(const QString &query)
@@ -772,21 +923,23 @@ void SmartIndexManager::refreshRelationGraph(const QString &focusPath)
     QVariantList relatedItems;
 
     nodes.push_back(makeGraphNode(focusLabel,
-                                  QStringLiteral("当前焦点"),
-                                  0.50,
-                                  0.44,
-                                  104,
+                                  QStringLiteral("当前目录"),
+                                  0.48,
+                                  0.45,
+                                  92,
                                   QStringLiteral("#DDEEFF"),
-                                  QStringLiteral("#BCD8FF")));
+                                  QStringLiteral("#BCD8FF"),
+                                  QStringLiteral("focus"), normalizedFocus));
 
     if (!openDatabase()) {
         updateGraphData(normalizedFocus, focusLabel, nodes, links, highlights, relatedItems);
         return;
     }
 
-    const QString likeValue = normalizedFocus == QDir::rootPath()
-                                  ? normalizedFocus + QStringLiteral("%")
-                                  : normalizedFocus + QStringLiteral("/%");
+    const QString pathPrefix = normalizedFocus == QDir::rootPath()
+                                   ? normalizedFocus : normalizedFocus + QStringLiteral("/");
+    const QString pathUpperBound = normalizedFocus == QDir::rootPath()
+                                       ? QStringLiteral("0") : normalizedFocus + QStringLiteral("0");
     int fileCount = 0;
     int textReadyCount = 0;
     qint64 totalBytes = 0;
@@ -794,93 +947,75 @@ void SmartIndexManager::refreshRelationGraph(const QString &focusPath)
     QSqlQuery summaryQuery(m_database);
     summaryQuery.prepare(QStringLiteral(
         "SELECT COUNT(*), "
-        "SUM(CASE WHEN extracted_char_count > 0 THEN 1 ELSE 0 END), "
         "COALESCE(SUM(size_bytes), 0) "
-        "FROM indexed_files "
-        "WHERE directory_path = ? OR directory_path LIKE ?"));
+        "FROM scanned_files "
+        "WHERE directory_path = ? OR (directory_path >= ? AND directory_path < ?)"));
     summaryQuery.addBindValue(normalizedFocus);
-    summaryQuery.addBindValue(likeValue);
+    summaryQuery.addBindValue(pathPrefix);
+    summaryQuery.addBindValue(pathUpperBound);
     if (summaryQuery.exec() && summaryQuery.next()) {
         fileCount = summaryQuery.value(0).toInt();
-        textReadyCount = summaryQuery.value(1).toInt();
-        totalBytes = summaryQuery.value(2).toLongLong();
+        totalBytes = summaryQuery.value(1).toLongLong();
+    }
+
+    QSqlQuery indexedSummaryQuery(m_database);
+    indexedSummaryQuery.prepare(QStringLiteral(
+        "SELECT COUNT(*), SUM(CASE WHEN extracted_char_count > 0 THEN 1 ELSE 0 END), "
+        "COALESCE(SUM(size_bytes), 0) FROM indexed_files "
+        "WHERE directory_path = ? OR (directory_path >= ? AND directory_path < ?)"));
+    indexedSummaryQuery.addBindValue(normalizedFocus);
+    indexedSummaryQuery.addBindValue(pathPrefix);
+    indexedSummaryQuery.addBindValue(pathUpperBound);
+    if (indexedSummaryQuery.exec() && indexedSummaryQuery.next()) {
+        textReadyCount = indexedSummaryQuery.value(1).toInt();
+        if (fileCount == 0) {
+            fileCount = indexedSummaryQuery.value(0).toInt();
+            totalBytes = indexedSummaryQuery.value(2).toLongLong();
+        }
     }
 
     QVariantList topTypes;
-    QSqlQuery typeQuery(m_database);
-    typeQuery.prepare(QStringLiteral(
-        "SELECT CASE WHEN suffix IS NULL OR suffix = '' THEN '无扩展名' ELSE UPPER(suffix) END AS suffix_label, "
-        "COUNT(*) AS file_count "
-        "FROM indexed_files "
-        "WHERE directory_path = ? OR directory_path LIKE ? "
-        "GROUP BY suffix_label ORDER BY file_count DESC LIMIT 3"));
-    typeQuery.addBindValue(normalizedFocus);
-    typeQuery.addBindValue(likeValue);
-    if (typeQuery.exec()) {
-        while (typeQuery.next()) {
-            QVariantMap item;
-            item.insert(QStringLiteral("label"), typeQuery.value(0).toString());
-            item.insert(QStringLiteral("fileCount"), typeQuery.value(1).toInt());
-            topTypes.push_back(item);
-        }
-    }
-
-    QMap<QString, DirectoryAggregate> childDirectories;
-    QSqlQuery directoryQuery(m_database);
-    directoryQuery.prepare(QStringLiteral(
-        "SELECT directory_path, COUNT(*) AS file_count, COALESCE(SUM(size_bytes), 0) AS total_bytes "
-        "FROM indexed_files "
-        "WHERE directory_path = ? OR directory_path LIKE ? "
-        "GROUP BY directory_path"));
-    directoryQuery.addBindValue(normalizedFocus);
-    directoryQuery.addBindValue(likeValue);
-    if (directoryQuery.exec()) {
-        const QDir focusDirectory(normalizedFocus);
-        while (directoryQuery.next()) {
-            const QString directoryPath = directoryQuery.value(0).toString();
-            const QString relativePath = focusDirectory.relativeFilePath(directoryPath);
-            const QString childKey = relativePath == QStringLiteral(".")
-                                         ? displayNameForPath(normalizedFocus)
-                                         : relativePath.section(u'/', 0, 0);
-            DirectoryAggregate aggregate = childDirectories.value(childKey);
-            aggregate.fileCount += directoryQuery.value(1).toInt();
-            aggregate.totalBytes += directoryQuery.value(2).toLongLong();
-            childDirectories.insert(childKey, aggregate);
-        }
-    }
-
-    QList<QPair<QString, DirectoryAggregate>> sortedDirectories;
-    for (auto iterator = childDirectories.cbegin(); iterator != childDirectories.cend(); ++iterator) {
-        if (iterator.key() == displayNameForPath(normalizedFocus)) {
-            continue;
-        }
-        sortedDirectories.push_back({iterator.key(), iterator.value()});
-    }
-    std::sort(sortedDirectories.begin(),
-              sortedDirectories.end(),
-              [](const auto &left, const auto &right) {
-                  if (left.second.fileCount != right.second.fileCount) {
-                      return left.second.fileCount > right.second.fileCount;
-                  }
-                  return left.second.totalBytes > right.second.totalBytes;
-              });
 
     QVariantList topChildren;
-    for (int index = 0; index < sortedDirectories.size() && index < 3; ++index) {
-        QVariantMap item;
-        item.insert(QStringLiteral("label"), sortedDirectories.at(index).first);
-        item.insert(QStringLiteral("fileCount"), sortedDirectories.at(index).second.fileCount);
-        topChildren.push_back(item);
+    QSqlQuery scannedDirectoryQuery(m_database);
+    scannedDirectoryQuery.prepare(QStringLiteral(
+        "SELECT path, total_entry_count FROM scanned_directories WHERE parent_path = ? "
+        "ORDER BY total_entry_count DESC, path LIMIT 3"));
+    scannedDirectoryQuery.addBindValue(normalizedFocus);
+    if (scannedDirectoryQuery.exec()) {
+        while (scannedDirectoryQuery.next()) {
+            const QString path = scannedDirectoryQuery.value(0).toString();
+            topChildren.push_back(QVariantMap{
+                {QStringLiteral("label"), displayNameForPath(path)},
+                {QStringLiteral("path"), path},
+                {QStringLiteral("fileCount"), scannedDirectoryQuery.value(1)}});
+        }
+    }
+    if (topChildren.isEmpty()) {
+        const QFileInfoList directories = QDir(normalizedFocus).entryInfoList(
+            QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable, QDir::Name);
+        for (int index = 0; index < directories.size() && index < 3; ++index) {
+            topChildren.push_back(QVariantMap{
+                {QStringLiteral("label"), directories.at(index).fileName()},
+                {QStringLiteral("path"), directories.at(index).absoluteFilePath()},
+                {QStringLiteral("fileCount"), 0}});
+        }
     }
 
+    QList<GraphFile> graphFiles;
     QSqlQuery recentQuery(m_database);
     recentQuery.prepare(QStringLiteral(
-        "SELECT path, name, kind, modified_utc "
-        "FROM indexed_files "
-        "WHERE directory_path = ? OR directory_path LIKE ? "
-        "ORDER BY modified_utc DESC, indexed_at_utc DESC LIMIT 6"));
+        "SELECT s.path, s.name, s.kind, s.modified_utc, s.directory_path, s.suffix, "
+        "COALESCE(i.content_hash, ''), COALESCE(substr(i.extracted_text, 1, 2048), ''), "
+        "COALESCE(i.extracted_char_count, 0), s.size_bytes "
+        "FROM scanned_files AS s LEFT JOIN indexed_files AS i ON i.path = s.path "
+        "WHERE (s.directory_path = ? OR (s.directory_path >= ? AND s.directory_path < ?)) "
+        "AND s.name NOT LIKE '.%' "
+        "ORDER BY (s.directory_path = ?) DESC, s.modified_utc DESC LIMIT 6"));
     recentQuery.addBindValue(normalizedFocus);
-    recentQuery.addBindValue(likeValue);
+    recentQuery.addBindValue(pathPrefix);
+    recentQuery.addBindValue(pathUpperBound);
+    recentQuery.addBindValue(normalizedFocus);
     if (recentQuery.exec()) {
         while (recentQuery.next()) {
             QVariantMap item;
@@ -889,79 +1024,204 @@ void SmartIndexManager::refreshRelationGraph(const QString &focusPath)
             item.insert(QStringLiteral("subtitle"), recentQuery.value(2).toString());
             item.insert(QStringLiteral("modifiedAt"), recentQuery.value(3).toString());
             relatedItems.push_back(item);
+            if (graphFiles.size() < 4) {
+                graphFiles.push_back({recentQuery.value(0).toString(),
+                                      recentQuery.value(1).toString(),
+                                      recentQuery.value(4).toString(),
+                                      recentQuery.value(5).toString(),
+                                      recentQuery.value(2).toString(),
+                                      recentQuery.value(6).toString(),
+                                      recentQuery.value(7).toString(),
+                                      recentQuery.value(3).toString(),
+                                      recentQuery.value(8).toInt(),
+                                      recentQuery.value(9).toLongLong()});
+            }
+        }
+    }
+    if (graphFiles.isEmpty()) {
+        QSqlQuery indexedQuery(m_database);
+        indexedQuery.prepare(QStringLiteral(
+            "SELECT path, name, kind, modified_utc, directory_path, suffix, content_hash, "
+            "COALESCE(substr(extracted_text, 1, 2048), ''), extracted_char_count, size_bytes "
+            "FROM indexed_files "
+            "WHERE (directory_path = ? OR (directory_path >= ? AND directory_path < ?)) "
+            "AND name NOT LIKE '.%' "
+            "ORDER BY (directory_path = ?) DESC, modified_utc DESC LIMIT 4"));
+        indexedQuery.addBindValue(normalizedFocus);
+        indexedQuery.addBindValue(pathPrefix);
+        indexedQuery.addBindValue(pathUpperBound);
+        indexedQuery.addBindValue(normalizedFocus);
+        if (indexedQuery.exec()) {
+            while (indexedQuery.next()) {
+                graphFiles.push_back({indexedQuery.value(0).toString(),
+                                      indexedQuery.value(1).toString(),
+                                      indexedQuery.value(4).toString(),
+                                      indexedQuery.value(5).toString(),
+                                      indexedQuery.value(2).toString(),
+                                      indexedQuery.value(6).toString(),
+                                      indexedQuery.value(7).toString(),
+                                      indexedQuery.value(3).toString(),
+                                      indexedQuery.value(8).toInt(),
+                                      indexedQuery.value(9).toLongLong()});
+            }
+        }
+    }
+    if (graphFiles.isEmpty()) {
+        const QFileInfoList files = QDir(normalizedFocus).entryInfoList(
+            QDir::Files | QDir::Readable | QDir::NoDotAndDotDot, QDir::Time);
+        for (int index = 0; index < files.size() && index < 4; ++index) {
+            const QFileInfo &info = files.at(index);
+            graphFiles.push_back({info.absoluteFilePath(), info.fileName(), info.absolutePath(),
+                                  info.suffix(), QStringLiteral("本机文件"), {}, {},
+                                  normalizedTimestamp(info.lastModified()), 0, info.size()});
+        }
+    }
+    if (relatedItems.isEmpty()) {
+        for (const GraphFile &file : std::as_const(graphFiles)) {
+            relatedItems.push_back(QVariantMap{
+                {QStringLiteral("path"), file.path},
+                {QStringLiteral("title"), file.name},
+                {QStringLiteral("subtitle"), file.kind},
+                {QStringLiteral("modifiedAt"), file.modifiedAt}});
         }
     }
 
-    const QList<QPair<qreal, qreal>> orbitPositions = {
-        {0.20, 0.18}, {0.80, 0.18}, {0.18, 0.70}, {0.82, 0.68}, {0.36, 0.82}, {0.64, 0.84},
-    };
-    int positionIndex = 0;
-    int nodeIndex = 1;
-
-    for (int index = 0; index < topChildren.size() && positionIndex < orbitPositions.size(); ++index) {
-        const QVariantMap item = topChildren.at(index).toMap();
-        const auto position = orbitPositions.at(positionIndex++);
-        nodes.push_back(makeGraphNode(item.value(QStringLiteral("label")).toString(),
-                                      QStringLiteral("目录 · %1 项")
-                                          .arg(item.value(QStringLiteral("fileCount")).toInt()),
-                                      position.first,
-                                      position.second,
-                                      72,
-                                      QStringLiteral("#EEF7FF"),
-                                      QStringLiteral("#C9E0FF")));
-        QVariantList link;
-        link.push_back(0);
-        link.push_back(nodeIndex++);
-        links.push_back(link);
+    QMap<QString, int> visibleTypes;
+    for (const GraphFile &file : std::as_const(graphFiles)) {
+        visibleTypes[file.suffix.isEmpty() ? QStringLiteral("无扩展名")
+                                           : file.suffix.toUpper()] += 1;
+    }
+    QList<QPair<QString, int>> rankedTypes;
+    for (auto it = visibleTypes.cbegin(); it != visibleTypes.cend(); ++it) {
+        rankedTypes.push_back({it.key(), it.value()});
+    }
+    std::sort(rankedTypes.begin(), rankedTypes.end(), [](const auto &left, const auto &right) {
+        return left.second != right.second ? left.second > right.second
+                                           : left.first < right.first;
+    });
+    for (int index = 0; index < rankedTypes.size() && index < 2; ++index) {
+        topTypes.push_back(QVariantMap{
+            {QStringLiteral("label"), rankedTypes.at(index).first},
+            {QStringLiteral("fileCount"), rankedTypes.at(index).second}});
     }
 
-    for (int index = 0; index < topTypes.size() && positionIndex < orbitPositions.size(); ++index) {
-        const QVariantMap item = topTypes.at(index).toMap();
-        const auto position = orbitPositions.at(positionIndex++);
+    QMap<QString, int> directoryNodeByPath;
+    const QList<qreal> directoryY = {0.20, 0.48, 0.76};
+    for (int index = 0; index < topChildren.size(); ++index) {
+        const QVariantMap item = topChildren.at(index).toMap();
+        const QString path = item.value(QStringLiteral("path")).toString();
+        directoryNodeByPath.insert(path, nodes.size());
         nodes.push_back(makeGraphNode(item.value(QStringLiteral("label")).toString(),
+                                      item.value(QStringLiteral("fileCount")).toInt() > 0
+                                          ? QStringLiteral("目录 · %1 项")
+                                                .arg(item.value(QStringLiteral("fileCount")).toInt())
+                                          : QStringLiteral("文件夹"),
+                                      0.16, directoryY.at(index), 70,
+                                      QStringLiteral("#EAF5FF"), QStringLiteral("#B8DAFA"),
+                                      QStringLiteral("directory"), path));
+        links.push_back(makeGraphLink(0, nodes.size() - 1, QStringLiteral("contains")));
+    }
+
+    QMap<QString, int> typeNodeBySuffix;
+    const QList<qreal> typeX = {0.38, 0.62};
+    for (int index = 0; index < topTypes.size() && index < 2; ++index) {
+        const QVariantMap item = topTypes.at(index).toMap();
+        const QString suffix = item.value(QStringLiteral("label")).toString();
+        typeNodeBySuffix.insert(suffix, nodes.size());
+        nodes.push_back(makeGraphNode(suffix,
                                       QStringLiteral("类型 · %1 项")
                                           .arg(item.value(QStringLiteral("fileCount")).toInt()),
-                                      position.first,
-                                      position.second,
-                                      64,
-                                      QStringLiteral("#EEF8F1"),
-                                      QStringLiteral("#CCE4D3")));
-        QVariantList link;
-        link.push_back(0);
-        link.push_back(nodeIndex++);
-        links.push_back(link);
+                                      typeX.at(index), 0.87, 54,
+                                      QStringLiteral("#EAF8EF"), QStringLiteral("#BCE3C8"),
+                                      QStringLiteral("type")));
+    }
+
+    const QList<qreal> fileY = {0.16, 0.38, 0.60, 0.82};
+    QList<int> fileNodeIndexes;
+    for (int index = 0; index < graphFiles.size(); ++index) {
+        const GraphFile &file = graphFiles.at(index);
+        const int nodeIndex = nodes.size();
+        fileNodeIndexes.push_back(nodeIndex);
+        nodes.push_back(makeGraphNode(file.name,
+                                      file.extractedCharCount > 0
+                                          ? QStringLiteral("正文可搜") : QStringLiteral("文件"),
+                                      0.83, fileY.at(index), 58,
+                                      QStringLiteral("#F3EEFF"), QStringLiteral("#D7C7F5"),
+                                      QStringLiteral("file"), file.path));
+        int parentNodeIndex = 0;
+        for (auto it = directoryNodeByPath.cbegin(); it != directoryNodeByPath.cend(); ++it) {
+            if (file.directoryPath == it.key()
+                || file.directoryPath.startsWith(it.key() + QStringLiteral("/"))) {
+                parentNodeIndex = it.value();
+                break;
+            }
+        }
+        links.push_back(makeGraphLink(parentNodeIndex, nodeIndex, QStringLiteral("contains")));
+        const QString suffix = file.suffix.isEmpty() ? QStringLiteral("无扩展名")
+                                                      : file.suffix.toUpper();
+        if (typeNodeBySuffix.contains(suffix)) {
+            links.push_back(makeGraphLink(nodeIndex, typeNodeBySuffix.value(suffix),
+                                          QStringLiteral("type")));
+        }
+    }
+
+    int duplicateConnections = 0;
+    int similarConnections = 0;
+    for (int left = 0; left < graphFiles.size(); ++left) {
+        for (int right = left + 1; right < graphFiles.size(); ++right) {
+            if (!graphFiles.at(left).contentHash.isEmpty()
+                && graphFiles.at(left).contentHash == graphFiles.at(right).contentHash) {
+                links.push_back(makeGraphLink(fileNodeIndexes.at(left), fileNodeIndexes.at(right),
+                                              QStringLiteral("duplicate")));
+                ++duplicateConnections;
+            } else if (hasSimilarContent(graphFiles.at(left).textSample,
+                                         graphFiles.at(right).textSample)) {
+                links.push_back(makeGraphLink(fileNodeIndexes.at(left), fileNodeIndexes.at(right),
+                                              QStringLiteral("similar")));
+                ++similarConnections;
+            }
+        }
+    }
+
+    const bool showingLiveSample = fileCount == 0 && !graphFiles.isEmpty();
+    if (showingLiveSample) {
+        fileCount = graphFiles.size();
+        for (const GraphFile &file : std::as_const(graphFiles)) {
+            totalBytes += file.sizeBytes;
+        }
     }
 
     QVariantMap coverageCard;
-    coverageCard.insert(QStringLiteral("title"), QStringLiteral("覆盖文件"));
+    coverageCard.insert(QStringLiteral("title"),
+                        showingLiveSample ? QStringLiteral("图中文件")
+                                          : QStringLiteral("范围文件"));
     coverageCard.insert(QStringLiteral("value"), QStringLiteral("%1 项").arg(fileCount));
-    coverageCard.insert(QStringLiteral("detail"), QStringLiteral("当前目录及子目录中已进入智能索引的文件数量"));
+    coverageCard.insert(QStringLiteral("detail"),
+                        showingLiveSample
+                            ? QStringLiteral("未分析，仅显示当前目录的部分实时文件")
+                            : QStringLiteral("当前目录及子目录中的本机文件"));
     highlights.push_back(coverageCard);
 
     QVariantMap textCard;
-    textCard.insert(QStringLiteral("title"), QStringLiteral("文本就绪"));
+    textCard.insert(QStringLiteral("title"), QStringLiteral("正文可搜"));
     textCard.insert(QStringLiteral("value"), QStringLiteral("%1 项").arg(textReadyCount));
     textCard.insert(QStringLiteral("detail"), QStringLiteral("这些文件已经可以按正文关键词检索"));
     highlights.push_back(textCard);
 
+    QVariantMap duplicateCard;
+    duplicateCard.insert(QStringLiteral("title"), QStringLiteral("内容关联"));
+    duplicateCard.insert(QStringLiteral("value"),
+                         QStringLiteral("%1 条连线").arg(duplicateConnections + similarConnections));
+    duplicateCard.insert(QStringLiteral("detail"),
+                         QStringLiteral("%1 条相同内容 · %2 条正文相近")
+                             .arg(duplicateConnections).arg(similarConnections));
+    highlights.push_back(duplicateCard);
+
     QVariantMap sizeCard;
     sizeCard.insert(QStringLiteral("title"), QStringLiteral("资料体量"));
     sizeCard.insert(QStringLiteral("value"), formatBytes(totalBytes));
-    sizeCard.insert(QStringLiteral("detail"), QStringLiteral("用于衡量当前主题的资料规模"));
+    sizeCard.insert(QStringLiteral("detail"), QStringLiteral("当前范围内文件的总大小"));
     highlights.push_back(sizeCard);
-
-    QVariantMap focusCard;
-    focusCard.insert(QStringLiteral("title"), QStringLiteral("核心结构"));
-    focusCard.insert(QStringLiteral("value"),
-                     !topChildren.isEmpty()
-                         ? topChildren.constFirst().toMap().value(QStringLiteral("label")).toString()
-                         : QStringLiteral("待补充索引"));
-    focusCard.insert(QStringLiteral("detail"),
-                     !topTypes.isEmpty()
-                         ? QStringLiteral("主要类型：%1")
-                               .arg(topTypes.constFirst().toMap().value(QStringLiteral("label")).toString())
-                         : QStringLiteral("先运行索引后再建立目录关系"));
-    highlights.push_back(focusCard);
 
     updateGraphData(normalizedFocus, focusLabel, nodes, links, highlights, relatedItems);
 }
@@ -1121,6 +1381,7 @@ void SmartIndexManager::processNextScanBatch()
         const QString scannedAt = normalizedTimestamp(QDateTime::currentDateTimeUtc());
         const QString applicationDataPath = QFileInfo(m_databasePath).absolutePath();
         const QString operationLockPath = m_databasePath + QStringLiteral(".operation.lock");
+        const QString quickSearchCachePrefix = m_databasePath + QStringLiteral(".quick-search-");
         for (const QFileInfo &entryInfo : entries) {
             if (entryInfo.isDir()) {
                 const QString entryPath = entryInfo.absoluteFilePath();
@@ -1163,6 +1424,7 @@ void SmartIndexManager::processNextScanBatch()
                     || entryPath == m_databasePath + QStringLiteral("-wal")
                     || entryPath == m_databasePath + QStringLiteral("-shm")
                     || entryPath == operationLockPath
+                    || entryPath.startsWith(quickSearchCachePrefix)
                     || (m_contentIndexingEnabled
                         && (entryPath == applicationDataPath
                             || entryPath.startsWith(
@@ -1435,6 +1697,11 @@ bool SmartIndexManager::initializeSchema()
                              &errorMessage)
         || !executeStatement(query,
                              QStringLiteral(
+                                 "CREATE INDEX IF NOT EXISTS idx_scanned_directories_parent_path "
+                                 "ON scanned_directories(parent_path)"),
+                             &errorMessage)
+        || !executeStatement(query,
+                             QStringLiteral(
                                  "CREATE INDEX IF NOT EXISTS idx_scanned_directories_file_count "
                                  "ON scanned_directories(file_count, child_directory_count)"),
                              &errorMessage)
@@ -1652,7 +1919,8 @@ bool SmartIndexManager::finishCurrentRun(const QString &status, const QString &e
     }
 
     refreshSummaryData();
-    updateSemanticResults(loadSemanticResults(m_semanticQuery));
+    if (!m_semanticQuery.isEmpty())
+        searchSemanticInBackground(m_semanticQuery);
     m_currentRunId = -1;
     m_indexSourceScanRunId = -1;
     m_indexCursorRowId = 0;
@@ -1704,16 +1972,28 @@ void SmartIndexManager::finishCurrentScan(const QString &statusMessage)
         return true;
     };
 
-    if (!persistScanRun(finalStatus)) {
+    if (finalStatus == QStringLiteral("completed") && completedScanRunId > 0) {
+        // Publish the completed catalog revision in the same commit as the final deletions.
+        bool finalized = false;
+        if (!m_database.transaction()) {
+            setLastErrorMessage(m_database.lastError().text());
+        } else {
+            if (persistScanRun(finalStatus) && pruneStaleScanRows(completedScanRunId)) {
+                finalized = m_database.commit();
+                if (!finalized)
+                    setLastErrorMessage(m_database.lastError().text());
+            }
+            if (!finalized)
+                m_database.rollback();
+        }
+        if (!finalized) {
+            m_runHadDatabaseError = true;
+            finalStatus = QStringLiteral("failed");
+            persistScanRun(finalStatus);
+        }
+    } else if (!persistScanRun(finalStatus)) {
         m_runHadDatabaseError = true;
         finalStatus = QStringLiteral("failed");
-    }
-
-    if (finalStatus == QStringLiteral("completed") && completedScanRunId > 0
-        && !pruneStaleScanRows(completedScanRunId)) {
-        m_runHadDatabaseError = true;
-        finalStatus = QStringLiteral("failed");
-        persistScanRun(finalStatus);
     }
 
     setScanning(false);
@@ -1782,7 +2062,8 @@ void SmartIndexManager::finishCurrentScan(const QString &statusMessage)
         setStatusText(statusMessage);
     }
     refreshSummaryData();
-    updateSemanticResults(loadSemanticResults(m_semanticQuery));
+    if (!m_semanticQuery.isEmpty())
+        searchSemanticInBackground(m_semanticQuery);
     m_runToken.clear();
     m_contentIndexingEnabled = false;
     m_runHadDatabaseError = false;
@@ -1825,11 +2106,6 @@ bool SmartIndexManager::pruneStaleScanRows(int scanRunId)
     const QString pathUpperBound = m_currentRootPath == QDir::rootPath()
                                        ? QStringLiteral("0")
                                        : m_currentRootPath + QStringLiteral("0");
-    if (!m_database.transaction()) {
-        setLastErrorMessage(m_database.lastError().text());
-        return false;
-    }
-
     const QStringList tables = {QStringLiteral("scanned_files"),
                                 QStringLiteral("scanned_directories")};
     for (const QString &table : tables) {
@@ -1844,17 +2120,9 @@ bool SmartIndexManager::pruneStaleScanRows(int scanRunId)
         query.addBindValue(scanRunId);
         if (!query.exec()) {
             const QString error = query.lastError().text();
-            m_database.rollback();
             setLastErrorMessage(error);
             return false;
         }
-    }
-
-    if (!m_database.commit()) {
-        const QString error = m_database.lastError().text();
-        m_database.rollback();
-        setLastErrorMessage(error);
-        return false;
     }
 
     return true;
@@ -2436,87 +2704,92 @@ void SmartIndexManager::restoreLastScanState()
     }
 }
 
-QVariantList SmartIndexManager::loadSemanticResults(const QString &query) const
+SmartIndexManager::SemanticSearchResult SmartIndexManager::loadSemanticResults(
+    const QString &databasePath, const QString &query, const std::atomic_bool &cancelled)
 {
-    QVariantList result;
-    if (!m_database.isValid() || !m_database.isOpen()) {
+    SemanticSearchResult result;
+    if (query.isEmpty() || cancelled.load())
+        return result;
+
+    const QStringList tokens = tokenizeQuery(query);
+    const QueryTimeRange timeRange = timeRangeForQuery(query);
+    if (tokens.isEmpty() && !timeRange.isActive())
+        return result;
+
+    const QString error = QStringLiteral("无法读取智能索引，请重试。");
+    const auto database = QuickSearchCache::open(databasePath, SQLITE_OPEN_READONLY, cancelled);
+    if (!database) {
+        result.error = error;
         return result;
     }
-
-    const QString simplifiedQuery = query.simplified();
-    if (simplifiedQuery.isEmpty()) {
-        return result;
-    }
-
-    const QStringList tokens = tokenizeQuery(simplifiedQuery);
-    const QueryTimeRange timeRange = timeRangeForQuery(simplifiedQuery);
 
     QStringList scoreParts;
-    QStringList tokenPredicates;
-    QStringList filters;
-    QVariantList scoreBindings;
-    QVariantList filterBindings;
-    for (const QString &token : tokens) {
-        const QString pattern = QStringLiteral("%%1%").arg(token);
-        scoreParts << QStringLiteral("CASE WHEN LOWER(name) LIKE ? THEN 90 ELSE 0 END")
-                   << QStringLiteral("CASE WHEN LOWER(path) LIKE ? THEN 36 ELSE 0 END")
-                   << QStringLiteral(
-                          "CASE WHEN LOWER(COALESCE(extracted_text, '')) LIKE ? THEN 54 ELSE 0 END");
-        scoreBindings << pattern << pattern << pattern;
-        tokenPredicates << QStringLiteral(
-            "(LOWER(name) LIKE ? OR LOWER(path) LIKE ? "
-            "OR LOWER(COALESCE(extracted_text, '')) LIKE ?)");
-        filterBindings << pattern << pattern << pattern;
-    }
-    if (!tokenPredicates.isEmpty()) {
-        filters << QStringLiteral("(%1)").arg(tokenPredicates.join(QStringLiteral(" OR ")));
+    QStringList timeFilters;
+    QVariantList bindings;
+    // A match on another keyword outranks any change in match location.
+    const int coverageWeight = 100 * tokens.size();
+    for (QString token : tokens) {
+        token.replace(u'\\', QStringLiteral("\\\\"));
+        token.replace(u'%', QStringLiteral("\\%"));
+        token.replace(u'_', QStringLiteral("\\_"));
+        const QString pattern = u'%' + token + u'%';
+        scoreParts << QStringLiteral(
+            "CASE WHEN name LIKE ? ESCAPE '\\' THEN %1 "
+            "WHEN extracted_text LIKE ? ESCAPE '\\' THEN %2 "
+            "WHEN directory_path LIKE ? ESCAPE '\\' THEN %3 ELSE 0 END")
+                          .arg(coverageWeight + 90)
+                          .arg(coverageWeight + 55)
+                          .arg(coverageWeight + 30);
+        bindings << pattern << pattern << pattern;
     }
     if (!timeRange.startUtc.isEmpty()) {
-        filters << QStringLiteral("modified_utc >= ?");
-        filterBindings << timeRange.startUtc;
+        timeFilters << QStringLiteral("modified_utc >= ?");
+        bindings << timeRange.startUtc;
     }
     if (!timeRange.endUtc.isEmpty()) {
-        filters << QStringLiteral("modified_utc < ?");
-        filterBindings << timeRange.endUtc;
+        timeFilters << QStringLiteral("modified_utc < ?");
+        bindings << timeRange.endUtc;
     }
 
-    const QString scoreExpression = scoreParts.isEmpty()
-                                        ? QStringLiteral("0")
-                                        : scoreParts.join(QStringLiteral(" + "));
-    const QString whereClause = filters.isEmpty()
-                                    ? QString()
-                                    : QStringLiteral(" WHERE %1").arg(filters.join(QStringLiteral(" AND ")));
+    const QString order = QStringLiteral("score DESC, modified_utc DESC, indexed_at_utc DESC, path");
     const QString statement = QStringLiteral(
-                                  "SELECT path, name, directory_path, suffix, size_bytes, modified_utc, kind, "
-                                  "COALESCE(extracted_text, ''), extracted_char_count, (%1) AS score "
-                                  "FROM indexed_files%2 "
-                                  "ORDER BY score DESC, modified_utc DESC, indexed_at_utc DESC LIMIT %3")
-                                  .arg(scoreExpression,
-                                       whereClause,
-                                       QString::number(kSemanticResultLimit));
-
-    QSqlQuery searchQuery(m_database);
-    searchQuery.prepare(statement);
-    const QVariantList bindValues = scoreBindings + filterBindings;
-    for (const QVariant &value : bindValues) {
-        searchQuery.addBindValue(value);
-    }
-
-    if (!searchQuery.exec()) {
+        "WITH ranked AS MATERIALIZED ("
+        "SELECT path, modified_utc, indexed_at_utc, (%1) AS score FROM indexed_files %2), "
+        "hits AS (SELECT * FROM ranked %3 ORDER BY %4 LIMIT ?) "
+        "SELECT f.path, f.name, f.directory_path, f.suffix, f.size_bytes, f.modified_utc, f.kind, "
+        "f.extracted_text, f.extracted_char_count, hits.score "
+        "FROM hits JOIN indexed_files f ON f.path = hits.path "
+        "ORDER BY hits.score DESC, hits.modified_utc DESC, hits.indexed_at_utc DESC, hits.path")
+        .arg(scoreParts.isEmpty() ? QStringLiteral("0") : scoreParts.join(QStringLiteral(" + ")),
+             timeFilters.isEmpty() ? QString()
+                                   : QStringLiteral("WHERE ") + timeFilters.join(QStringLiteral(" AND ")),
+             tokens.isEmpty() ? QString() : QStringLiteral("WHERE score > 0"),
+             order);
+    bindings << kSemanticResultLimit + 1;
+    const auto statementHandle = QuickSearchCache::prepare(database.get(), statement, bindings);
+    if (!statementHandle) {
+        result.error = error;
         return result;
     }
 
-    while (searchQuery.next()) {
-        const QString path = searchQuery.value(0).toString();
-        const QString name = searchQuery.value(1).toString();
-        const QString directoryPath = searchQuery.value(2).toString();
-        const QString suffix = searchQuery.value(3).toString();
-        const qint64 sizeBytes = searchQuery.value(4).toLongLong();
-        const QString modifiedAt = searchQuery.value(5).toString();
-        const QString kind = searchQuery.value(6).toString();
-        const QString extractedText = searchQuery.value(7).toString();
-        const int extractedCharCount = searchQuery.value(8).toInt();
-        const int score = searchQuery.value(9).toInt();
+    const QLocale locale;
+    sqlite3_stmt *row = statementHandle.get();
+    int status = SQLITE_OK;
+    while (!cancelled.load() && (status = sqlite3_step(row)) == SQLITE_ROW) {
+        if (result.rows.size() == kSemanticResultLimit) {
+            result.truncated = true;
+            break;
+        }
+        const QString path = QuickSearchCache::text(row, 0);
+        const QString name = QuickSearchCache::text(row, 1);
+        const QString directoryPath = QuickSearchCache::text(row, 2);
+        const QString suffix = QuickSearchCache::text(row, 3);
+        const qint64 sizeBytes = sqlite3_column_int64(row, 4);
+        const QDateTime modifiedAt = QDateTime::fromString(QuickSearchCache::text(row, 5), Qt::ISODate);
+        const QString kind = QuickSearchCache::text(row, 6);
+        const QString extractedText = QuickSearchCache::text(row, 7);
+        const int extractedCharCount = sqlite3_column_int(row, 8);
+        const int score = sqlite3_column_int(row, 9);
         QStringList matchReasons;
         bool nameMatched = false;
         bool pathMatched = false;
@@ -2538,10 +2811,7 @@ QVariantList SmartIndexManager::loadSemanticResults(const QString &query) const
         if (timeRange.isActive()) {
             matchReasons << QStringLiteral("时间符合");
         }
-        if (matchReasons.isEmpty()) {
-            matchReasons << QStringLiteral("最近更新");
-        }
-        const QString preview = makePreviewSnippet(extractedText, tokens);
+        const QString preview = contentMatched ? makePreviewSnippet(extractedText, tokens) : QString();
 
         QVariantMap item;
         item.insert(QStringLiteral("path"), path);
@@ -2550,17 +2820,21 @@ QVariantList SmartIndexManager::loadSemanticResults(const QString &query) const
         item.insert(QStringLiteral("directoryLabel"), displayNameForPath(directoryPath));
         item.insert(QStringLiteral("suffix"), suffix);
         item.insert(QStringLiteral("sizeBytes"), sizeBytes);
-        item.insert(QStringLiteral("sizeText"), formatBytes(sizeBytes));
-        item.insert(QStringLiteral("modifiedAt"), modifiedAt);
+        item.insert(QStringLiteral("sizeText"), locale.formattedDataSize(sizeBytes, 1, QLocale::DataSizeIecFormat));
+        item.insert(QStringLiteral("modifiedAt"), modifiedAt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")));
         item.insert(QStringLiteral("kind"), kind);
         item.insert(QStringLiteral("score"), score);
         item.insert(QStringLiteral("matchReason"), matchReasons.join(QStringLiteral(" · ")));
         item.insert(QStringLiteral("extractedCharCount"), extractedCharCount);
         item.insert(QStringLiteral("preview"),
-                    preview.isEmpty() ? QStringLiteral("路径：%1").arg(directoryPath) : preview);
-        result.push_back(item);
+                    preview);
+        result.rows.push_back(item);
     }
 
+    if (status != SQLITE_DONE && status != SQLITE_ROW && !cancelled.load()) {
+        result = {};
+        result.error = error;
+    }
     return result;
 }
 

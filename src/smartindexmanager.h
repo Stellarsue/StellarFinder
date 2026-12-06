@@ -4,9 +4,11 @@
 #include <QFileIconProvider>
 #include <QObject>
 #include <QSqlDatabase>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVariantList>
 
+#include <atomic>
 #include <memory>
 
 class QLockFile;
@@ -55,6 +57,9 @@ class SmartIndexManager : public QObject
     Q_PROPERTY(QVariantList cleanupCandidates READ cleanupCandidates NOTIFY summaryChanged)
     Q_PROPERTY(QVariantList recentFiles READ recentFiles NOTIFY summaryChanged)
     Q_PROPERTY(QVariantList semanticResults READ semanticResults NOTIFY semanticResultsChanged)
+    Q_PROPERTY(bool semanticSearching READ semanticSearching NOTIFY semanticSearchStateChanged)
+    Q_PROPERTY(bool semanticResultsTruncated READ semanticResultsTruncated NOTIFY semanticSearchStateChanged)
+    Q_PROPERTY(QString semanticSearchError READ semanticSearchError NOTIFY semanticSearchStateChanged)
     Q_PROPERTY(QVariantList fileSearchResults READ fileSearchResults NOTIFY fileSearchResultsChanged)
     Q_PROPERTY(QString graphFocusPath READ graphFocusPath NOTIFY graphChanged)
     Q_PROPERTY(QString graphFocusLabel READ graphFocusLabel NOTIFY graphChanged)
@@ -109,6 +114,9 @@ public:
     QVariantList cleanupCandidates() const;
     QVariantList recentFiles() const;
     QVariantList semanticResults() const;
+    bool semanticSearching() const;
+    bool semanticResultsTruncated() const;
+    QString semanticSearchError() const;
     QVariantList fileSearchResults() const;
     QString graphFocusPath() const;
     QString graphFocusLabel() const;
@@ -121,11 +129,13 @@ public:
     Q_INVOKABLE void indexHomeDirectory();
     Q_INVOKABLE void stopIndexing();
     Q_INVOKABLE void startScan(const QString &rootPath);
+    Q_INVOKABLE void scanFileNames(const QString &rootPath);
     Q_INVOKABLE void startFullScan();
     Q_INVOKABLE void stopScan();
     Q_INVOKABLE void refreshSummary();
     Q_INVOKABLE QString formatBytes(qint64 bytes) const;
     Q_INVOKABLE void searchSemantic(const QString &query);
+    Q_INVOKABLE void searchSemanticInBackground(const QString &query);
     Q_INVOKABLE void searchFiles(const QString &query);
     Q_INVOKABLE void clearFileSearchResults();
     Q_INVOKABLE void refreshRelationGraph(const QString &focusPath = QString());
@@ -144,6 +154,7 @@ signals:
     void summaryChanged();
     void semanticQueryChanged();
     void semanticResultsChanged();
+    void semanticSearchStateChanged();
     void fileSearchQueryChanged();
     void fileSearchResultsChanged();
     void graphChanged();
@@ -173,6 +184,7 @@ private:
     };
 
     bool openDatabase();
+    void scanDirectory(const QString &rootPath, bool includeContent);
     bool initializeSchema();
     QString normalizeDirectoryPath(const QString &path) const;
     QString defaultDatabasePath() const;
@@ -200,7 +212,15 @@ private:
     void applySummarySnapshot(const SummarySnapshot &snapshot);
     void refreshSummaryData();
     void restoreLastScanState();
-    QVariantList loadSemanticResults(const QString &query) const;
+    struct SemanticSearchResult {
+        QVariantList rows;
+        QString error;
+        bool truncated = false;
+    };
+    static SemanticSearchResult loadSemanticResults(const QString &databasePath, const QString &query,
+                                                     const std::atomic_bool &cancelled);
+    void cancelSemanticSearch();
+    void publishSemanticResults(SemanticSearchResult result);
     QVariantList loadFileSearchResults(const QString &query) const;
     void updateSemanticResults(const QVariantList &results);
     void updateFileSearchResults(const QVariantList &results);
@@ -256,6 +276,10 @@ private:
     QVariantList m_recentFiles;
     QString m_semanticQuery;
     QVariantList m_semanticResults;
+    QString m_semanticSearchError;
+    bool m_semanticResultsTruncated = false;
+    QThreadPool m_semanticSearchPool;
+    std::shared_ptr<std::atomic_bool> m_semanticSearchCancelled;
     QString m_fileSearchQuery;
     QVariantList m_fileSearchResults;
     QString m_graphFocusPath;
