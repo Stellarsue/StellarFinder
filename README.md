@@ -12,7 +12,7 @@
   <a href="https://github.com/Stellarsue/StellarFinder/issues">提交反馈</a>
 </p>
 
-![StellarFinder 智能搜索界面，展示文件路径、正文片段和命中原因](assets/StellarFinder-Preview.png)
+[![在 YouTube 观看 StellarFinder 演示视频](assets/StellarFinder-Video-Cover.jpg)](https://youtu.be/ME458Wm-p04)
 
 ## 你可以用它做什么
 
