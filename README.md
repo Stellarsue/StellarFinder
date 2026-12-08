@@ -27,7 +27,7 @@
 
 当前安装包未经 Apple 公证，首次打开时可能出现系统提示。[Apple 官方说明](https://support.apple.com/zh-cn/102445)
 
-启动后，按提示在 **设置 → 授权** 输入从项目维护者处取得的授权码。
+StellarFinder 从 0.1.1 起免费使用。打开应用即可进入主界面，无需授权码。
 
 1. 打开常用文件夹，按 `⌘F` 搜索当前目录，或按空格快速预览选中的文件。
 2. 切换侧边栏底部的 **智能** 模式。想按文件名查找，打开 **文件快搜** 并扫描当前文件夹。想按时间或正文查找，打开 **智能搜索** 并分析当前文件夹。
@@ -36,7 +36,7 @@
 <details>
 <summary>从源码构建并启动</summary>
 
-准备 macOS、Xcode 命令行工具、CMake 3.21+ 和 Qt 6.11+。安装 Qt 时选择 Quick、Quick Controls 2、SQL、Widgets 和 Network，并将 Qt 的 `macos/bin` 加入 `PATH`。
+准备 macOS、Xcode 命令行工具、CMake 3.21+ 和 Qt 6.11+。安装 Qt 时选择 Quick、Quick Controls 2、SQL 和 Widgets，并将 Qt 的 `macos/bin` 加入 `PATH`。
 
 ```bash
 git clone https://github.com/Stellarsue/StellarFinder.git

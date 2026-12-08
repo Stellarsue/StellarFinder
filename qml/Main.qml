@@ -42,9 +42,6 @@ ApplicationWindow {
             "internaldrive": "internaldrive.fill",
             "externaldrive": "externaldrive.fill",
             "tray.and.arrow.down": "tray.and.arrow.down.fill",
-            "checkmark.seal": "checkmark.seal.fill",
-            "key.horizontal": "key.horizontal.fill",
-            "list.clipboard": "list.clipboard.fill",
             "trash": "trash.fill",
             "info.circle": "info.circle.fill",
             "gearshape": "gearshape.fill"
@@ -116,26 +113,7 @@ ApplicationWindow {
                                                     ? workspaceLoader.item.storageCleanupPage || null : null
     readonly property bool storageCleanupCommandsEnabled: !!activeStorageCleanupPage
                                                           && activeStorageCleanupPage.listCommandsEnabled
-                                                          && !operationErrorDialog.opened && !startupAuthorizationDialog.opened
-    readonly property string localDebugDeveloperMacAddress: "AC:DE:48:00:11:22"
-    property bool localMacDeveloperMode: false
-    readonly property bool developerMode: (typeof developerModeEnabled !== "undefined"
-                                          && developerModeEnabled)
-                                         || localMacDeveloperMode
-    readonly property string licenseApiBaseUrl: "http://43.143.209.246:6004"
-    property bool licenseValidateBusy: false
-    property string licenseValidateStatus: ""
-    property bool licenseValidateSuccess: false
-    property bool licenseApplyBusy: false
-    property string licenseApplyStatus: ""
-    property bool licenseApplySuccess: false
-    property string latestCreatedLicenseKey: ""
-    property bool licenseListBusy: false
-    property string licenseListStatus: ""
-    property bool licenseListSuccess: false
-    property bool licenseDeleteBusy: false
-    property string licenseDeleteStatus: ""
-    property bool licenseDeleteSuccess: false
+                                                          && !operationErrorDialog.opened
     readonly property int selectedCount: selectedPaths.length
     readonly property string selectedSizeText: fileBrowser.selectionSizeText(selectedPaths)
     readonly property bool compactBrowser: contentPane.width < 640
@@ -145,7 +123,7 @@ ApplicationWindow {
     readonly property bool browserCommandsEnabled: !smartModeActive && !settingsPageActive
                                                     && !renameDialog.opened && !newFolderDialog.opened
                                                     && !goToFolderDialog.opened
-                                                    && !operationErrorDialog.opened && !startupAuthorizationDialog.opened
+                                                    && !operationErrorDialog.opened
     readonly property bool browserTextInputActive: searchField.activeFocus
                                                    || (!smartModeActive && breadcrumbBar.editing)
 
@@ -162,16 +140,6 @@ ApplicationWindow {
         property bool sortAscending: true
         property bool showHiddenFiles: false
         property bool sidebarVisible: true
-        property string licenseKey: ""
-        property string licenseMacAddress: ""
-        property string licenseApplicant: ""
-        property string licenseSource: "StellarFinder"
-        property int licenseValidityDays: 365
-        property int licenseListPage: 1
-        property int licenseListPageSize: 20
-        property string licenseListStatus: "all"
-        property string licenseListKeyword: ""
-        property string licenseDeleteKey: ""
     }
 
     onSidebarModeChanged: {
@@ -203,13 +171,9 @@ ApplicationWindow {
     }
 
     onSettingsPageActiveChanged: {
-        if (settingsPageActive) {
+        if (settingsPageActive)
             breadcrumbBar.cancelEditing()
-            ensureSettingsSelectionVisible()
-        }
     }
-
-    onDeveloperModeChanged: ensureSettingsSelectionVisible()
 
     Connections {
         target: fileBrowser
@@ -224,37 +188,6 @@ ApplicationWindow {
         target: columnBrowser
         property: "active"
         value: !window.smartModeActive && !window.settingsPageActive && window.viewMode === "columns"
-    }
-
-    Connections {
-        target: licenseManager
-
-        function onStoredLicenseChanged() {
-            if (licenseManager.storedLicenseKey.length > 0)
-                appPreferences.licenseKey = licenseManager.storedLicenseKey
-            if (licenseManager.storedMacAddress.length > 0)
-                appPreferences.licenseMacAddress = licenseManager.storedMacAddress
-        }
-
-        function onValidationFinished(success, message) {
-            window.licenseValidateBusy = false
-            window.licenseValidateSuccess = success
-            window.licenseValidateStatus = message
-            if (success)
-                startupAuthorizationDialog.close()
-        }
-
-        function onStartupCheckFinished(success, message) {
-            window.licenseValidateSuccess = success
-            window.licenseValidateStatus = message
-            if (success)
-                return
-
-            window.settingsPageActive = true
-            window.settingsSelection = "licenseActivate"
-            startupAuthorizationDialog.messageText = message
-            startupAuthorizationDialog.open()
-        }
     }
 
     function isContextMenuTrigger(mouse) {
@@ -334,14 +267,6 @@ ApplicationWindow {
 
     function settingsSelectionTitle() {
         switch (settingsSelection) {
-        case "licenseActivate":
-            return "授权"
-        case "licenseApply":
-            return "申请授权"
-        case "licenseManage":
-            return "管理授权"
-        case "licenseDelete":
-            return "删除授权"
         case "browse":
             return "浏览"
         case "smart":
@@ -355,14 +280,6 @@ ApplicationWindow {
 
     function settingsSelectionSubtitle() {
         switch (settingsSelection) {
-        case "licenseActivate":
-            return "输入授权码并绑定当前设备，激活应用授权。"
-        case "licenseApply":
-            return "开发模式下为申请人创建新的授权码。"
-        case "licenseManage":
-            return "按状态和关键字查询授权列表，查看授权详情。"
-        case "licenseDelete":
-            return "开发模式下按授权码删除无效授权。"
         case "browse":
             return "调整默认视图、侧边栏宽度和常规浏览体验。"
         case "smart":
@@ -380,264 +297,11 @@ ApplicationWindow {
             return settingsBrowsePage
         case "smart":
             return settingsSmartPage
-        case "licenseActivate":
-            return settingsLicenseActivatePage
-        case "licenseApply":
-            return settingsLicenseApplyPage
-        case "licenseManage":
-            return settingsLicenseManagePage
-        case "licenseDelete":
-            return settingsLicenseDeletePage
         case "about":
             return settingsAboutPage
         default:
             return settingsGeneralPage
         }
-    }
-
-    function isDeveloperSettingsKey(settingsKey) {
-        return settingsKey === "licenseApply" || settingsKey === "licenseManage"
-               || settingsKey === "licenseDelete"
-    }
-
-    function isSettingsSelectionVisible(settingsKey) {
-        return !isDeveloperSettingsKey(settingsKey) || developerMode
-    }
-
-    function ensureSettingsSelectionVisible() {
-        if (!isSettingsSelectionVisible(settingsSelection))
-            settingsSelection = "licenseActivate"
-    }
-
-    function ensureLicenseMacAddress() {
-        const detected = fileBrowser.machineMacAddress()
-        localMacDeveloperMode = detected === localDebugDeveloperMacAddress
-        if (appPreferences.licenseMacAddress.length === 0 && detected && detected.length > 0)
-            appPreferences.licenseMacAddress = detected
-    }
-
-    function extractLicenseItems(payload) {
-        if (!payload)
-            return []
-        if (Array.isArray(payload))
-            return payload
-        if (Array.isArray(payload.items))
-            return payload.items
-        if (Array.isArray(payload.results))
-            return payload.results
-        if (payload.data) {
-            if (Array.isArray(payload.data))
-                return payload.data
-            if (Array.isArray(payload.data.items))
-                return payload.data.items
-            if (Array.isArray(payload.data.results))
-                return payload.data.results
-        }
-        return []
-    }
-
-    function toBooleanLike(value) {
-        return value === true || value === "true" || value === 1 || value === "1"
-    }
-
-    function responseMessage(payload, fallbackText) {
-        if (!payload)
-            return fallbackText
-        if (payload.message && payload.message.length > 0)
-            return payload.message
-        if (payload.error && payload.error.length > 0)
-            return payload.error
-        if (payload.detail && payload.detail.length > 0)
-            return payload.detail
-        if (payload.status && payload.status.length > 0)
-            return payload.status
-        return fallbackText
-    }
-
-    function licenseRequest(method, path, payload, apiKey, callback) {
-        const xhr = new XMLHttpRequest()
-        const normalizedPath = path.startsWith("/") ? path : ("/" + path)
-        xhr.open(method, licenseApiBaseUrl + normalizedPath)
-        if (method !== "GET")
-            xhr.setRequestHeader("Content-Type", "application/json")
-        if (apiKey && apiKey.trim().length > 0)
-            xhr.setRequestHeader("X-API-Key", apiKey.trim())
-
-        xhr.onreadystatechange = function() {
-            if (xhr.readyState !== XMLHttpRequest.DONE)
-                return
-
-            let payloadObject = null
-            if (xhr.responseText && xhr.responseText.length > 0) {
-                try {
-                    payloadObject = JSON.parse(xhr.responseText)
-                } catch (error) {
-                    payloadObject = { message: xhr.responseText }
-                }
-            }
-
-            callback(xhr.status, payloadObject)
-        }
-
-        if (payload !== undefined && payload !== null)
-            xhr.send(JSON.stringify(payload))
-        else
-            xhr.send()
-    }
-
-    function requestLicenseValidation() {
-        const licenseKey = appPreferences.licenseKey.trim()
-        const macAddress = appPreferences.licenseMacAddress.trim()
-        if (licenseKey.length === 0) {
-            licenseValidateSuccess = false
-            licenseValidateStatus = "请先输入授权码。"
-            return
-        }
-
-        if (macAddress.length === 0) {
-            licenseValidateSuccess = false
-            licenseValidateStatus = "请先输入设备 MAC 地址。"
-            return
-        }
-
-        licenseValidateBusy = true
-        licenseValidateStatus = "正在验证授权..."
-        licenseManager.validateAndStore(licenseKey, macAddress)
-    }
-
-    function requestLicenseCreation() {
-        if (!developerMode) {
-            licenseApplySuccess = false
-            licenseApplyStatus = "当前不是开发模式，无法创建授权。"
-            return
-        }
-
-        const applicant = appPreferences.licenseApplicant.trim()
-        const source = appPreferences.licenseSource.trim()
-        const validityDays = Math.max(1, parseInt(appPreferences.licenseValidityDays) || 365)
-        appPreferences.licenseValidityDays = validityDays
-
-        if (applicant.length === 0) {
-            licenseApplySuccess = false
-            licenseApplyStatus = "请先输入申请人名称。"
-            return
-        }
-
-        if (source.length === 0) {
-            licenseApplySuccess = false
-            licenseApplyStatus = "请先输入来源。"
-            return
-        }
-
-        licenseApplyBusy = true
-        licenseApplyStatus = "正在创建授权..."
-        latestCreatedLicenseKey = ""
-        licenseRequest("POST", "/v1/licenses", {
-            applicant: applicant,
-            source: source,
-            validity_days: validityDays
-        }, "", function(statusCode, payload) {
-            licenseApplyBusy = false
-            const ok = statusCode >= 200 && statusCode < 300 && payload && toBooleanLike(payload.ok)
-            licenseApplySuccess = ok
-            if (ok) {
-                latestCreatedLicenseKey = payload.license_key || ""
-                if (latestCreatedLicenseKey.length > 0)
-                    appPreferences.licenseDeleteKey = latestCreatedLicenseKey
-                licenseApplyStatus = "创建成功："
-                                   + (latestCreatedLicenseKey.length > 0 ? latestCreatedLicenseKey : "已返回成功状态")
-                return
-            }
-
-            licenseApplyStatus = "创建失败：" + responseMessage(payload, "服务端返回异常。")
-        })
-    }
-
-    function requestLicenseList() {
-        if (!developerMode) {
-            licenseListSuccess = false
-            licenseListStatus = "当前不是开发模式，无法查询授权列表。"
-            return
-        }
-
-        const page = Math.max(1, parseInt(appPreferences.licenseListPage) || 1)
-        const pageSize = Math.max(1, Math.min(200, parseInt(appPreferences.licenseListPageSize) || 20))
-        const statusValue = appPreferences.licenseListStatus.trim().length > 0
-                            ? appPreferences.licenseListStatus.trim() : "all"
-        const keywordValue = appPreferences.licenseListKeyword.trim()
-        appPreferences.licenseListPage = page
-        appPreferences.licenseListPageSize = pageSize
-        appPreferences.licenseListStatus = statusValue
-
-        const query = "?page=" + page
-                      + "&page_size=" + pageSize
-                      + "&status=" + encodeURIComponent(statusValue)
-                      + "&keyword=" + encodeURIComponent(keywordValue)
-
-        licenseListBusy = true
-        licenseListStatus = "正在加载授权列表..."
-        licenseRequest("GET", "/v1/licenses" + query, null, "", function(statusCode, payload) {
-            licenseListBusy = false
-            const ok = statusCode >= 200 && statusCode < 300
-                       && (!payload || payload.ok === undefined || toBooleanLike(payload.ok))
-            if (!ok) {
-                licenseListSuccess = false
-                licenseListStatus = "查询失败：" + responseMessage(payload, "服务端返回异常。")
-                return
-            }
-
-            const items = extractLicenseItems(payload)
-            licenseManageListModel.clear()
-            for (let index = 0; index < items.length; ++index) {
-                const entry = items[index]
-                const key = entry.license_key || entry.licenseKey || ""
-                licenseManageListModel.append({
-                    licenseKey: key,
-                    applicant: entry.applicant || "",
-                    source: entry.source || "",
-                    status: entry.status || "",
-                    macAddress: entry.mac_address || "",
-                    validUntil: entry.valid_until || entry.expire_at || entry.expires_at || "",
-                    createdAt: entry.created_at || ""
-                })
-            }
-
-            licenseListSuccess = true
-            licenseListStatus = "查询完成，共 " + items.length + " 条。"
-        })
-    }
-
-    function requestLicenseDelete(licenseKey, silentRefresh) {
-        if (!developerMode) {
-            licenseDeleteSuccess = false
-            licenseDeleteStatus = "当前不是开发模式，无法删除授权。"
-            return
-        }
-
-        const key = (licenseKey || appPreferences.licenseDeleteKey).trim()
-        if (key.length === 0) {
-            licenseDeleteSuccess = false
-            licenseDeleteStatus = "请先输入要删除的授权码。"
-            return
-        }
-
-        licenseDeleteBusy = true
-        licenseDeleteStatus = "正在删除授权..."
-        licenseRequest("DELETE", "/v1/licenses/" + encodeURIComponent(key), null, "", function(statusCode, payload) {
-            licenseDeleteBusy = false
-            const ok = statusCode >= 200 && statusCode < 300
-            licenseDeleteSuccess = ok
-            if (ok) {
-                licenseDeleteStatus = "删除成功：" + key
-                if (appPreferences.licenseDeleteKey === key)
-                    appPreferences.licenseDeleteKey = ""
-                if (silentRefresh)
-                    requestLicenseList()
-                return
-            }
-
-            licenseDeleteStatus = "删除失败：" + responseMessage(payload, "服务端返回异常。")
-        })
     }
 
     function smartOverviewCards() {
@@ -1349,12 +1013,6 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
-        ensureLicenseMacAddress()
-        if (licenseManager.storedLicenseKey.length > 0)
-            appPreferences.licenseKey = licenseManager.storedLicenseKey
-        if (licenseManager.storedMacAddress.length > 0)
-            appPreferences.licenseMacAddress = licenseManager.storedMacAddress
-        ensureSettingsSelectionVisible()
         if (appPreferences.defaultViewMode === "grid" || appPreferences.defaultViewMode === "columns"
                 || appPreferences.defaultViewMode === "gallery")
             window.viewMode = appPreferences.defaultViewMode
@@ -1372,8 +1030,6 @@ ApplicationWindow {
         const availableHeight = Screen.desktopAvailableHeight || Screen.height
         x = Math.max(0, Math.round((availableWidth - width) / 2))
         y = Math.max(24, Math.round((availableHeight - height) / 2))
-        if (!developerMode)
-            licenseManager.performStartupCheck()
     }
 
     menuBar: MenuBar {
@@ -1931,61 +1587,25 @@ ApplicationWindow {
             subtitle: "启动与基础行为"
             symbolName: "slider.horizontal.3"
             settingsKey: "general"
-            devOnly: false
         }
         ListElement {
             title: "浏览"
             subtitle: "视图与侧边栏"
             symbolName: "sidebar.left"
             settingsKey: "browse"
-            devOnly: false
         }
         ListElement {
             title: "智能分析"
             subtitle: "本地索引与隐私"
             symbolName: "tray.and.arrow.down"
             settingsKey: "smart"
-            devOnly: false
-        }
-        ListElement {
-            title: "授权"
-            subtitle: "授权激活与设备绑定"
-            symbolName: "checkmark.seal"
-            settingsKey: "licenseActivate"
-            devOnly: false
-        }
-        ListElement {
-            title: "申请授权"
-            subtitle: "创建授权码"
-            symbolName: "key.horizontal"
-            settingsKey: "licenseApply"
-            devOnly: true
-        }
-        ListElement {
-            title: "管理授权"
-            subtitle: "查询授权列表"
-            symbolName: "list.clipboard"
-            settingsKey: "licenseManage"
-            devOnly: true
-        }
-        ListElement {
-            title: "删除授权"
-            subtitle: "按授权码删除"
-            symbolName: "trash"
-            settingsKey: "licenseDelete"
-            devOnly: true
         }
         ListElement {
             title: "关于"
             subtitle: "版本与路径"
             symbolName: "info.circle"
             settingsKey: "about"
-            devOnly: false
         }
-    }
-
-    ListModel {
-        id: licenseManageListModel
     }
 
     RowLayout {
@@ -2608,64 +2228,6 @@ ApplicationWindow {
         }
     }
 
-    Dialog {
-        id: startupAuthorizationDialog
-
-        property string messageText: ""
-
-        modal: true
-        width: 420
-        padding: 18
-        title: "鉴权失败"
-        x: Math.round((window.width - width) / 2)
-        y: Math.round((window.height - height) / 2)
-        closePolicy: Popup.CloseOnEscape
-
-        contentItem: ColumnLayout {
-            spacing: 12
-
-            Label {
-                Layout.fillWidth: true
-                text: startupAuthorizationDialog.messageText
-                wrapMode: Text.Wrap
-                color: window.textPrimary
-                font.pixelSize: 13
-            }
-
-            Label {
-                Layout.fillWidth: true
-                text: licenseManager.hasStoredLicense
-                      ? ("本地授权码：" + licenseManager.storedLicenseKey)
-                      : "当前设备还没有本地授权记录。"
-                wrapMode: Text.WrapAnywhere
-                color: window.textSecondary
-                font.pixelSize: 12
-            }
-        }
-
-        footer: DialogButtonBox {
-            alignment: Qt.AlignRight
-
-            Button {
-                text: "重试检查"
-                enabled: !licenseManager.busy
-                onClicked: {
-                    startupAuthorizationDialog.close()
-                    licenseManager.performStartupCheck()
-                }
-            }
-
-            Button {
-                text: "前往授权"
-                onClicked: {
-                    window.settingsPageActive = true
-                    window.settingsSelection = "licenseActivate"
-                    startupAuthorizationDialog.close()
-                }
-            }
-        }
-    }
-
     Component {
         id: regularSidebarComponent
 
@@ -3241,18 +2803,15 @@ ApplicationWindow {
                             delegate: Item {
                                 id: settingsEntryDelegate
                                 width: ListView.view.width
-                                height: visibleInSidebar ? 38 : 0
+                                height: 38
 
                                 required property string title
                                 required property string subtitle
                                 required property string symbolName
                                 required property string settingsKey
-                                required property bool devOnly
 
-                                property bool visibleInSidebar: !devOnly || developerMode
                                 property bool active: window.settingsSelection === settingsKey
                                 property bool hovered: settingsEntryMouse.containsMouse
-                                visible: visibleInSidebar
 
                                 Rectangle {
                                     anchors.fill: parent
@@ -3305,7 +2864,6 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.ArrowCursor
-                                    enabled: visibleInSidebar
                                     onClicked: window.settingsSelection = settingsKey
                                 }
                             }
@@ -3598,7 +3156,6 @@ ApplicationWindow {
                                         appPreferences.showStatusPath = true
                                         window.viewMode = "list"
                                         window.sidebarWidth = 220
-                                        window.ensureSettingsSelectionVisible()
                                     }
                                 }
                             }
@@ -4027,887 +3584,6 @@ ApplicationWindow {
                     text: "文件内容不会上传；索引和分析结果都保存在本机。"
                     font.pixelSize: 11
                     color: window.textTertiary
-                }
-            }
-        }
-    }
-
-    Component {
-        id: settingsLicenseActivatePage
-
-        Item {
-            readonly property real contentWidth: Math.min((parent ? parent.width : 920) - 56, 760)
-            implicitHeight: licenseActivateColumn.implicitHeight + 48
-
-            ColumnLayout {
-                id: licenseActivateColumn
-                x: 28
-                y: 26
-                width: contentWidth
-                spacing: 20
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-
-                    Label {
-                        text: "授权"
-                        font.pixelSize: 22
-                        font.weight: Font.DemiBold
-                        color: window.textPrimary
-                    }
-
-                    Label {
-                        text: licenseManager.authorized
-                              ? "当前设备已完成授权，软件可正常使用。"
-                              : "普通用户从管理员处拿到授权码后，在这里完成设备绑定和授权验证。"
-                        font.pixelSize: 13
-                        color: window.textSecondary
-                        wrapMode: Text.Wrap
-                    }
-                }
-
-                Rectangle {
-                    visible: licenseManager.authorized
-                    Layout.fillWidth: true
-                    radius: 10
-                    color: window.surfaceFill
-                    border.color: window.surfaceBorder
-                    implicitHeight: licenseAuthorizedSummary.implicitHeight + 28
-
-                    ColumnLayout {
-                        id: licenseAuthorizedSummary
-                        anchors.fill: parent
-                        anchors.leftMargin: 18
-                        anchors.rightMargin: 18
-                        anchors.topMargin: 14
-                        anchors.bottomMargin: 14
-                        spacing: 10
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 10
-
-                            Rectangle {
-                                Layout.preferredWidth: 34
-                                Layout.preferredHeight: 34
-                                radius: 10
-                                color: window.withAlpha(window.successColor, 0.14)
-                                border.color: window.withAlpha(window.successColor, 0.28)
-
-                                MacSymbolIcon {
-                                    anchors.centerIn: parent
-                                    width: 16
-                                    height: 16
-                                    pointSize: 16
-                                    symbolName: "checkmark.seal.fill"
-                                    tintColor: window.successColor
-                                }
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-
-                                Label {
-                                    text: "已完成授权"
-                                    font.pixelSize: 16
-                                    font.weight: Font.DemiBold
-                                    color: window.textPrimary
-                                }
-
-                                Label {
-                                    text: licenseManager.statusText.length > 0
-                                          ? licenseManager.statusText
-                                          : "当前设备授权状态正常。"
-                                    font.pixelSize: 11
-                                    color: window.successColor
-                                    wrapMode: Text.Wrap
-                                }
-                            }
-                        }
-
-                        Label {
-                            text: "授权码：" + (licenseManager.storedLicenseKey.length > 0
-                                                 ? licenseManager.storedLicenseKey : "-")
-                            font.pixelSize: 12
-                            color: window.textSecondary
-                            wrapMode: Text.WrapAnywhere
-                        }
-
-                        Label {
-                            text: "绑定设备：" + (licenseManager.storedMacAddress.length > 0
-                                                 ? licenseManager.storedMacAddress : "-")
-                            font.pixelSize: 12
-                            color: window.textSecondary
-                            wrapMode: Text.Wrap
-                        }
-
-                        Label {
-                            text: "最近鉴权时间：" + (licenseManager.lastValidatedAt.length > 0
-                                                   ? licenseManager.lastValidatedAt : "-")
-                            font.pixelSize: 12
-                            color: window.textSecondary
-                            wrapMode: Text.Wrap
-                        }
-                    }
-                }
-
-                Rectangle {
-                    visible: !licenseManager.authorized
-                    Layout.fillWidth: true
-                    radius: 10
-                    color: window.surfaceFill
-                    border.color: window.surfaceBorder
-                    implicitHeight: licenseActivateForm.implicitHeight + 28
-
-                    ColumnLayout {
-                        id: licenseActivateForm
-                        anchors.fill: parent
-                        anchors.leftMargin: 18
-                        anchors.rightMargin: 18
-                        anchors.topMargin: 14
-                        anchors.bottomMargin: 14
-                        spacing: 12
-
-                        Label {
-                            text: "授权码"
-                            font.pixelSize: 13
-                            font.weight: Font.Medium
-                            color: window.textPrimary
-                        }
-
-                        TextField {
-                            id: licenseKeyInput
-                            Layout.fillWidth: true
-                            placeholderText: "SOI-XXXX-XXXX-XXXX"
-                            text: appPreferences.licenseKey
-                            font.pixelSize: 12
-                            selectByMouse: true
-                            onTextEdited: appPreferences.licenseKey = text.trim()
-                            background: Rectangle {
-                                radius: 7
-                                color: window.withAlpha(window.palette.windowText,
-                                                        window.darkAppearance ? 0.10 : 0.04)
-                                border.color: licenseKeyInput.activeFocus
-                                              ? window.accentColor : window.surfaceBorder
-                            }
-                        }
-
-                        Label {
-                            text: "设备 MAC 地址"
-                            font.pixelSize: 13
-                            font.weight: Font.Medium
-                            color: window.textPrimary
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-
-                            TextField {
-                                id: licenseMacInput
-                                Layout.fillWidth: true
-                                placeholderText: "AA:BB:CC:DD:EE:FF"
-                                text: appPreferences.licenseMacAddress
-                                font.pixelSize: 12
-                                selectByMouse: true
-                                onTextEdited: appPreferences.licenseMacAddress = text.trim().toUpperCase()
-                                background: Rectangle {
-                                    radius: 7
-                                    color: window.withAlpha(window.palette.windowText,
-                                                            window.darkAppearance ? 0.10 : 0.04)
-                                    border.color: licenseMacInput.activeFocus
-                                                  ? window.accentColor : window.surfaceBorder
-                                }
-                            }
-
-                            SettingsButton {
-                                text: "读取本机 MAC"
-                                onClicked: {
-                                    const mac = fileBrowser.machineMacAddress()
-                                    if (mac.length > 0) {
-                                        window.localMacDeveloperMode = mac === window.localDebugDeveloperMacAddress
-                                        appPreferences.licenseMacAddress = mac
-                                        licenseMacInput.text = mac
-                                        return
-                                    }
-
-                                    window.localMacDeveloperMode = false
-                                    licenseValidateSuccess = false
-                                    licenseValidateStatus = "未能读取到本机 MAC 地址，请手动输入。"
-                                }
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: window.licenseValidateStatus.length > 0
-                                      ? window.licenseValidateStatus
-                                      : "接口前缀：" + window.licenseApiBaseUrl
-                                font.pixelSize: 11
-                                color: window.licenseValidateStatus.length === 0
-                                       ? window.textTertiary
-                                       : (window.licenseValidateBusy
-                                          ? window.textSecondary
-                                          : (window.licenseValidateSuccess ? window.successColor : window.dangerColor))
-                                wrapMode: Text.Wrap
-                            }
-
-                            SettingsButton {
-                                text: window.licenseValidateBusy ? "验证中..." : "验证并授权"
-                                prominent: true
-                                accentColor: window.accentColor
-                                enabled: !window.licenseValidateBusy
-                                onClicked: window.requestLicenseValidation()
-                            }
-                        }
-                    }
-                }
-
-                Label {
-                    visible: !licenseManager.authorized
-                    text: "首次验证成功后，授权码会与当前设备 MAC 绑定；换机验证会返回 machine_mismatch。"
-                    font.pixelSize: 11
-                    color: window.textTertiary
-                    wrapMode: Text.Wrap
-                }
-
-                Label {
-                    text: "本地授权数据库：" + licenseManager.databasePath
-                    font.pixelSize: 11
-                    color: window.textTertiary
-                    wrapMode: Text.WrapAnywhere
-                }
-            }
-        }
-    }
-
-    Component {
-        id: settingsLicenseApplyPage
-
-        Item {
-            readonly property real contentWidth: Math.min((parent ? parent.width : 920) - 56, 760)
-            implicitHeight: licenseApplyColumn.implicitHeight + 48
-
-            ColumnLayout {
-                id: licenseApplyColumn
-                x: 28
-                y: 26
-                width: contentWidth
-                spacing: 20
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-
-                    Label {
-                        text: "申请授权"
-                        font.pixelSize: 22
-                        font.weight: Font.DemiBold
-                        color: window.textPrimary
-                    }
-
-                    Label {
-                        text: "开发模式下创建授权码，提交申请人、来源和有效期后返回 license_key。"
-                        font.pixelSize: 13
-                        color: window.textSecondary
-                        wrapMode: Text.Wrap
-                    }
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: 10
-                    color: window.surfaceFill
-                    border.color: window.surfaceBorder
-                    implicitHeight: licenseApplyForm.implicitHeight + 28
-
-                    ColumnLayout {
-                        id: licenseApplyForm
-                        anchors.fill: parent
-                        anchors.leftMargin: 18
-                        anchors.rightMargin: 18
-                        anchors.topMargin: 14
-                        anchors.bottomMargin: 14
-                        spacing: 12
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-
-                                Label {
-                                    text: "申请人"
-                                    font.pixelSize: 13
-                                    font.weight: Font.Medium
-                                    color: window.textPrimary
-                                }
-
-                                TextField {
-                                    id: applicantInput
-                                    Layout.fillWidth: true
-                                    placeholderText: "例如：张三"
-                                    text: appPreferences.licenseApplicant
-                                    font.pixelSize: 12
-                                    selectByMouse: true
-                                    onTextEdited: appPreferences.licenseApplicant = text.trim()
-                                    background: Rectangle {
-                                        radius: 7
-                                        color: window.withAlpha(window.palette.windowText,
-                                                                window.darkAppearance ? 0.10 : 0.04)
-                                        border.color: applicantInput.activeFocus
-                                                      ? window.accentColor : window.surfaceBorder
-                                    }
-                                }
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-
-                                Label {
-                                    text: "来源"
-                                    font.pixelSize: 13
-                                    font.weight: Font.Medium
-                                    color: window.textPrimary
-                                }
-
-                                TextField {
-                                    id: sourceInput
-                                    Layout.fillWidth: true
-                                    placeholderText: "例如：文件管理器"
-                                    text: appPreferences.licenseSource
-                                    font.pixelSize: 12
-                                    selectByMouse: true
-                                    onTextEdited: appPreferences.licenseSource = text.trim()
-                                    background: Rectangle {
-                                        radius: 7
-                                        color: window.withAlpha(window.palette.windowText,
-                                                                window.darkAppearance ? 0.10 : 0.04)
-                                        border.color: sourceInput.activeFocus
-                                                      ? window.accentColor : window.surfaceBorder
-                                    }
-                                }
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-
-                            ColumnLayout {
-                                spacing: 4
-                                Layout.preferredWidth: 160
-
-                                Label {
-                                    text: "有效期（天）"
-                                    font.pixelSize: 13
-                                    font.weight: Font.Medium
-                                    color: window.textPrimary
-                                }
-
-                                TextField {
-                                    id: validityDaysInput
-                                    Layout.fillWidth: true
-                                    text: String(appPreferences.licenseValidityDays)
-                                    font.pixelSize: 12
-                                    inputMethodHints: Qt.ImhDigitsOnly
-                                    selectByMouse: true
-                                    onEditingFinished: {
-                                        appPreferences.licenseValidityDays = Math.max(1, parseInt(text) || 365)
-                                        text = String(appPreferences.licenseValidityDays)
-                                    }
-                                    background: Rectangle {
-                                        radius: 7
-                                        color: window.withAlpha(window.palette.windowText,
-                                                                window.darkAppearance ? 0.10 : 0.04)
-                                        border.color: validityDaysInput.activeFocus
-                                                      ? window.accentColor : window.surfaceBorder
-                                    }
-                                }
-                            }
-
-                            Item {
-                                Layout.fillWidth: true
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: window.licenseApplyStatus.length > 0
-                                      ? window.licenseApplyStatus
-                                      : "创建成功后会返回 license_key。"
-                                font.pixelSize: 11
-                                color: window.licenseApplyStatus.length === 0
-                                       ? window.textTertiary
-                                       : (window.licenseApplyBusy
-                                          ? window.textSecondary
-                                          : (window.licenseApplySuccess ? window.successColor : window.dangerColor))
-                                wrapMode: Text.Wrap
-                            }
-
-                            SettingsButton {
-                                text: window.licenseApplyBusy ? "创建中..." : "创建授权"
-                                prominent: true
-                                accentColor: window.accentColor
-                                enabled: !window.licenseApplyBusy
-                                onClicked: window.requestLicenseCreation()
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            visible: window.latestCreatedLicenseKey.length > 0
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: "最新授权码：" + window.latestCreatedLicenseKey
-                                font.pixelSize: 12
-                                color: window.textPrimary
-                                wrapMode: Text.WrapAnywhere
-                            }
-
-                            SettingsButton {
-                                text: "复制授权码"
-                                onClicked: window.runFileAction(fileBrowser.copyTextToClipboard(window.latestCreatedLicenseKey))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Component {
-        id: settingsLicenseManagePage
-
-        Item {
-            readonly property real contentWidth: Math.min((parent ? parent.width : 920) - 56, 760)
-            implicitHeight: licenseManageColumn.implicitHeight + 48
-
-            ColumnLayout {
-                id: licenseManageColumn
-                x: 28
-                y: 26
-                width: contentWidth
-                spacing: 20
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-
-                    Label {
-                        text: "管理授权"
-                        font.pixelSize: 22
-                        font.weight: Font.DemiBold
-                        color: window.textPrimary
-                    }
-
-                    Label {
-                        text: "开发模式下按页码、状态和关键字查询授权列表。"
-                        font.pixelSize: 13
-                        color: window.textSecondary
-                        wrapMode: Text.Wrap
-                    }
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: 10
-                    color: window.surfaceFill
-                    border.color: window.surfaceBorder
-                    implicitHeight: licenseManageFilters.implicitHeight + 28
-
-                    ColumnLayout {
-                        id: licenseManageFilters
-                        anchors.fill: parent
-                        anchors.leftMargin: 18
-                        anchors.rightMargin: 18
-                        anchors.topMargin: 14
-                        anchors.bottomMargin: 14
-                        spacing: 12
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-
-                            ColumnLayout {
-                                Layout.preferredWidth: 96
-                                spacing: 4
-
-                                Label {
-                                    text: "页码"
-                                    font.pixelSize: 13
-                                    font.weight: Font.Medium
-                                    color: window.textPrimary
-                                }
-
-                                TextField {
-                                    id: managePageInput
-                                    Layout.fillWidth: true
-                                    text: String(appPreferences.licenseListPage)
-                                    font.pixelSize: 12
-                                    inputMethodHints: Qt.ImhDigitsOnly
-                                    selectByMouse: true
-                                    onEditingFinished: {
-                                        appPreferences.licenseListPage = Math.max(1, parseInt(text) || 1)
-                                        text = String(appPreferences.licenseListPage)
-                                    }
-                                    background: Rectangle {
-                                        radius: 7
-                                        color: window.withAlpha(window.palette.windowText,
-                                                                window.darkAppearance ? 0.10 : 0.04)
-                                        border.color: managePageInput.activeFocus
-                                                      ? window.accentColor : window.surfaceBorder
-                                    }
-                                }
-                            }
-
-                            ColumnLayout {
-                                Layout.preferredWidth: 120
-                                spacing: 4
-
-                                Label {
-                                    text: "每页数量"
-                                    font.pixelSize: 13
-                                    font.weight: Font.Medium
-                                    color: window.textPrimary
-                                }
-
-                                TextField {
-                                    id: managePageSizeInput
-                                    Layout.fillWidth: true
-                                    text: String(appPreferences.licenseListPageSize)
-                                    font.pixelSize: 12
-                                    inputMethodHints: Qt.ImhDigitsOnly
-                                    selectByMouse: true
-                                    onEditingFinished: {
-                                        appPreferences.licenseListPageSize = Math.max(1, Math.min(200, parseInt(text) || 20))
-                                        text = String(appPreferences.licenseListPageSize)
-                                    }
-                                    background: Rectangle {
-                                        radius: 7
-                                        color: window.withAlpha(window.palette.windowText,
-                                                                window.darkAppearance ? 0.10 : 0.04)
-                                        border.color: managePageSizeInput.activeFocus
-                                                      ? window.accentColor : window.surfaceBorder
-                                    }
-                                }
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-
-                                Label {
-                                    text: "状态"
-                                    font.pixelSize: 13
-                                    font.weight: Font.Medium
-                                    color: window.textPrimary
-                                }
-
-                                TextField {
-                                    id: manageStatusInput
-                                    Layout.fillWidth: true
-                                    placeholderText: "all"
-                                    text: appPreferences.licenseListStatus
-                                    font.pixelSize: 12
-                                    selectByMouse: true
-                                    onTextEdited: appPreferences.licenseListStatus = text.trim()
-                                    background: Rectangle {
-                                        radius: 7
-                                        color: window.withAlpha(window.palette.windowText,
-                                                                window.darkAppearance ? 0.10 : 0.04)
-                                        border.color: manageStatusInput.activeFocus
-                                                      ? window.accentColor : window.surfaceBorder
-                                    }
-                                }
-                            }
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 4
-
-                            Label {
-                                text: "关键字"
-                                font.pixelSize: 13
-                                font.weight: Font.Medium
-                                color: window.textPrimary
-                            }
-
-                            TextField {
-                                id: manageKeywordInput
-                                Layout.fillWidth: true
-                                placeholderText: "申请人、来源或授权码"
-                                text: appPreferences.licenseListKeyword
-                                font.pixelSize: 12
-                                selectByMouse: true
-                                onTextEdited: appPreferences.licenseListKeyword = text.trim()
-                                onAccepted: window.requestLicenseList()
-                                background: Rectangle {
-                                    radius: 7
-                                    color: window.withAlpha(window.palette.windowText,
-                                                            window.darkAppearance ? 0.10 : 0.04)
-                                    border.color: manageKeywordInput.activeFocus
-                                                  ? window.accentColor : window.surfaceBorder
-                                }
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: window.licenseListStatus.length > 0
-                                      ? window.licenseListStatus
-                                      : "支持 page、page_size、status、keyword 查询参数。"
-                                font.pixelSize: 11
-                                color: window.licenseListStatus.length === 0
-                                       ? window.textTertiary
-                                       : (window.licenseListBusy
-                                          ? window.textSecondary
-                                          : (window.licenseListSuccess ? window.successColor : window.dangerColor))
-                                wrapMode: Text.Wrap
-                            }
-
-                            SettingsButton {
-                                text: window.licenseListBusy ? "查询中..." : "查询授权"
-                                prominent: true
-                                accentColor: window.accentColor
-                                enabled: !window.licenseListBusy
-                                onClicked: window.requestLicenseList()
-                            }
-                        }
-                    }
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: 10
-                    color: window.surfaceFill
-                    border.color: window.surfaceBorder
-                    implicitHeight: licenseManageListModel.count > 0 ? Math.min(licenseManageListView.contentHeight + 24, 420) : 132
-
-                    Item {
-                        anchors.fill: parent
-                        anchors.margins: 12
-
-                        Label {
-                            anchors.centerIn: parent
-                            visible: licenseManageListModel.count === 0
-                            text: window.licenseListBusy ? "正在加载授权列表..." : "当前没有可展示的授权记录。"
-                            font.pixelSize: 12
-                            color: window.textSecondary
-                        }
-
-                        ListView {
-                            id: licenseManageListView
-                            anchors.fill: parent
-                            clip: true
-                            spacing: 8
-                            model: licenseManageListModel
-                            visible: licenseManageListModel.count > 0
-
-                            delegate: Rectangle {
-                                required property string licenseKey
-                                required property string applicant
-                                required property string source
-                                required property string status
-                                required property string macAddress
-                                required property string validUntil
-                                required property string createdAt
-
-                                width: licenseManageListView.width
-                                radius: 12
-                                color: window.subtleFill
-                                border.color: window.surfaceBorder
-                                implicitHeight: itemColumn.implicitHeight + 20
-
-                                ColumnLayout {
-                                    id: itemColumn
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 14
-                                    anchors.rightMargin: 14
-                                    anchors.topMargin: 10
-                                    anchors.bottomMargin: 10
-                                    spacing: 6
-
-                                    Label {
-                                        text: licenseKey.length > 0 ? licenseKey : "未返回授权码"
-                                        font.pixelSize: 13
-                                        font.weight: Font.DemiBold
-                                        color: window.textPrimary
-                                        wrapMode: Text.WrapAnywhere
-                                    }
-
-                                    Label {
-                                        text: "申请人：" + (applicant.length > 0 ? applicant : "-")
-                                              + "  来源：" + (source.length > 0 ? source : "-")
-                                              + "  状态：" + (status.length > 0 ? status : "-")
-                                        font.pixelSize: 11
-                                        color: window.textSecondary
-                                        wrapMode: Text.Wrap
-                                    }
-
-                                    Label {
-                                        text: "MAC：" + (macAddress.length > 0 ? macAddress : "未绑定")
-                                              + "  有效期至：" + (validUntil.length > 0 ? validUntil : "-")
-                                              + "  创建时间：" + (createdAt.length > 0 ? createdAt : "-")
-                                        font.pixelSize: 11
-                                        color: window.textSecondary
-                                        wrapMode: Text.Wrap
-                                    }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 8
-
-                                        SettingsButton {
-                                            text: "复制授权码"
-                                            enabled: licenseKey.length > 0
-                                            onClicked: window.runFileAction(fileBrowser.copyTextToClipboard(licenseKey))
-                                        }
-
-                                        SettingsButton {
-                                            text: "带到删除页"
-                                            enabled: licenseKey.length > 0
-                                            onClicked: {
-                                                appPreferences.licenseDeleteKey = licenseKey
-                                                window.settingsSelection = "licenseDelete"
-                                            }
-                                        }
-
-                                        Item {
-                                            Layout.fillWidth: true
-                                        }
-                                    }
-                                }
-                            }
-
-                            ScrollBar.vertical: ScrollBar {
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Component {
-        id: settingsLicenseDeletePage
-
-        Item {
-            readonly property real contentWidth: Math.min((parent ? parent.width : 920) - 56, 760)
-            implicitHeight: licenseDeleteColumn.implicitHeight + 48
-
-            ColumnLayout {
-                id: licenseDeleteColumn
-                x: 28
-                y: 26
-                width: contentWidth
-                spacing: 20
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-
-                    Label {
-                        text: "删除授权"
-                        font.pixelSize: 22
-                        font.weight: Font.DemiBold
-                        color: window.textPrimary
-                    }
-
-                    Label {
-                        text: "开发模式下删除指定授权码。"
-                        font.pixelSize: 13
-                        color: window.textSecondary
-                        wrapMode: Text.Wrap
-                    }
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    radius: 10
-                    color: window.surfaceFill
-                    border.color: window.surfaceBorder
-                    implicitHeight: licenseDeleteForm.implicitHeight + 28
-
-                    ColumnLayout {
-                        id: licenseDeleteForm
-                        anchors.fill: parent
-                        anchors.leftMargin: 18
-                        anchors.rightMargin: 18
-                        anchors.topMargin: 14
-                        anchors.bottomMargin: 14
-                        spacing: 12
-
-                        Label {
-                            text: "授权码"
-                            font.pixelSize: 13
-                            font.weight: Font.Medium
-                            color: window.textPrimary
-                        }
-
-                        TextField {
-                            id: deleteLicenseKeyInput
-                            Layout.fillWidth: true
-                            placeholderText: "SOI-XXXX-XXXX-XXXX"
-                            text: appPreferences.licenseDeleteKey
-                            font.pixelSize: 12
-                            selectByMouse: true
-                            onTextEdited: appPreferences.licenseDeleteKey = text.trim()
-                            background: Rectangle {
-                                radius: 7
-                                color: window.withAlpha(window.palette.windowText,
-                                                        window.darkAppearance ? 0.10 : 0.04)
-                                border.color: deleteLicenseKeyInput.activeFocus
-                                              ? window.accentColor : window.surfaceBorder
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: window.licenseDeleteStatus.length > 0
-                                      ? window.licenseDeleteStatus
-                                      : "删除后可重新到管理授权页刷新列表确认结果。"
-                                font.pixelSize: 11
-                                color: window.licenseDeleteStatus.length === 0
-                                       ? window.textTertiary
-                                       : (window.licenseDeleteBusy
-                                          ? window.textSecondary
-                                          : (window.licenseDeleteSuccess ? window.successColor : window.dangerColor))
-                                wrapMode: Text.Wrap
-                            }
-
-                            SettingsButton {
-                                text: window.licenseDeleteBusy ? "删除中..." : "删除授权"
-                                destructive: true
-                                enabled: !window.licenseDeleteBusy
-                                onClicked: window.requestLicenseDelete("", true)
-                            }
-                        }
-                    }
                 }
             }
         }

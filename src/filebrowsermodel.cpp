@@ -11,7 +11,6 @@
 #include <QLocale>
 #include <QMimeData>
 #include <QMetaObject>
-#include <QNetworkInterface>
 #include <QProcess>
 #include <QUrl>
 
@@ -681,44 +680,6 @@ bool FileBrowserModel::revealInFinder(const QString &path)
 #endif
     setLastErrorMessage(opened ? QString() : QStringLiteral("无法在 Finder 中显示该项目。"));
     return opened;
-}
-
-QString FileBrowserModel::machineMacAddress() const
-{
-    auto normalizedMac = [](const QString &value) {
-        const QString upper = value.trimmed().toUpper();
-        if (upper.isEmpty() || upper == QStringLiteral("00:00:00:00:00:00")) {
-            return QString();
-        }
-        return upper;
-    };
-
-    const QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
-    for (const QNetworkInterface &iface : interfaces) {
-        if (!iface.flags().testFlag(QNetworkInterface::IsUp)
-            || !iface.flags().testFlag(QNetworkInterface::IsRunning)
-            || iface.flags().testFlag(QNetworkInterface::IsLoopBack)) {
-            continue;
-        }
-
-        const QString mac = normalizedMac(iface.hardwareAddress());
-        if (!mac.isEmpty()) {
-            return mac;
-        }
-    }
-
-    for (const QNetworkInterface &iface : interfaces) {
-        if (iface.flags().testFlag(QNetworkInterface::IsLoopBack)) {
-            continue;
-        }
-
-        const QString mac = normalizedMac(iface.hardwareAddress());
-        if (!mac.isEmpty()) {
-            return mac;
-        }
-    }
-
-    return {};
 }
 
 bool FileBrowserModel::openTerminalAtPath(const QString &path)

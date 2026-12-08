@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(StellarFinder VERSION 0.1.0 LANGUAGES CXX OBJCXX)
+project(StellarFinder VERSION 0.1.1 LANGUAGES CXX OBJCXX)
 
 include(CTest)
 
@@ -8,7 +8,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 6.11 REQUIRED COMPONENTS Quick QuickControls2 Sql Widgets Network)
+find_package(Qt6 6.11 REQUIRED COMPONENTS Quick QuickControls2 Sql Widgets)
 find_package(SQLite3 REQUIRED)
 if(TARGET SQLite3::SQLite3)
     set(STELLARFINDER_SQLITE_TARGET SQLite3::SQLite3)
@@ -24,7 +24,6 @@ qt_add_executable(StellarFinder
     src/filebrowsermodel.cpp
     src/fileiconprovider.cpp
     src/globalsearchmanager.cpp
-    src/licensemanager.cpp
     src/macairdrop.mm
     src/macwindowstylehelper.mm
     src/macsymbolimageprovider.mm
@@ -67,7 +66,6 @@ qt_add_qml_module(StellarFinder
         src/filebrowsermodel.h
         src/fileiconprovider.h
         src/globalsearchmanager.h
-        src/licensemanager.h
         src/macwindowstylehelper.h
         src/macsymbolimageprovider.h
         src/sidebarmodel.h
@@ -81,7 +79,6 @@ target_link_libraries(StellarFinder
         Qt6::QuickControls2
         Qt6::Sql
         Qt6::Widgets
-        Qt6::Network
         ${STELLARFINDER_SQLITE_TARGET}
 )
 
@@ -99,7 +96,6 @@ if(BUILD_TESTING)
         PRIVATE
             Qt6::Test
             Qt6::Widgets
-            Qt6::Network
     )
 
     add_test(

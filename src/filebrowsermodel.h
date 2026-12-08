@@ -82,7 +82,6 @@ public:
     Q_INVOKABLE bool quickLook(const QString &path);
     Q_INVOKABLE bool revealInFinder(const QString &path);
     Q_INVOKABLE bool sendViaAirDrop(const QStringList &paths);
-    Q_INVOKABLE QString machineMacAddress() const;
     Q_INVOKABLE bool openTerminalAtPath(const QString &path);
     Q_INVOKABLE bool renameEntry(const QString &path, const QString &newName);
     Q_INVOKABLE bool moveEntryToTrash(const QString &path);
