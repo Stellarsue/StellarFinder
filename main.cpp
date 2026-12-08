@@ -6,6 +6,7 @@
 #include <QTimer>
 #include <QtQuickControls2/QQuickStyle>
 
+#include "applicationuninstaller.h"
 #include "columnbrowsermodel.h"
 #include "filebrowsermodel.h"
 #include "fileiconprovider.h"
@@ -31,10 +32,11 @@ int main(int argc, char *argv[])
     GlobalSearchManager globalSearchManager;
     GlobalSearchManager fileQuickSearchManager{QString()};
     SidebarModel sidebarModel;
-    SmartIndexManager smartIndexManager;
+    SmartIndexManager smartIndexManager(QString(), SmartIndexManager::InitialSummary::OnDemand);
     globalSearchManager.setIndexDatabasePath(smartIndexManager.databasePath());
     fileQuickSearchManager.setIndexDatabasePath(smartIndexManager.databasePath());
     StorageCleanupManager storageCleanupManager;
+    ApplicationUninstaller applicationUninstaller;
     QObject::connect(&fileBrowser,
                      &FileBrowserModel::folderActivationFeedbackRequested,
                      &app,
@@ -47,6 +49,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("sidebarModel", &sidebarModel);
     engine.rootContext()->setContextProperty("smartIndexManager", &smartIndexManager);
     engine.rootContext()->setContextProperty("storageCleanupManager", &storageCleanupManager);
+    engine.rootContext()->setContextProperty("applicationUninstaller", &applicationUninstaller);
     engine.addImageProvider("fileicons", new FileIconProvider);
     engine.addImageProvider("macsymbols", new MacSymbolImageProvider);
 
@@ -60,7 +63,6 @@ int main(int argc, char *argv[])
     engine.loadFromModule("StellarFinder", "Main");
 
     if (!engine.rootObjects().isEmpty()) {
-        QTimer::singleShot(0, &storageCleanupManager, &StorageCleanupManager::restoreAndRefresh);
         if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
             QTimer::singleShot(0, window, [window]() {
                 configureMacWindow(window);

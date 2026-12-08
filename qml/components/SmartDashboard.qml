@@ -761,7 +761,7 @@ Item {
             onTriggered: {
                 scanConfirmation.actionKey = "personal"
                 scanConfirmation.title = "分析个人目录？"
-                scanConfirmation.description =
+                scanConfirmation.message =
                         "将读取个人目录中的文件名和受支持的正文，并跳过系统资料库、缓存和常见构建目录。"
                 scanConfirmation.open()
             }
@@ -772,32 +772,22 @@ Item {
             onTriggered: {
                 scanConfirmation.actionKey = "full"
                 scanConfirmation.title = "建立全盘文件清单？"
-                scanConfirmation.description =
+                scanConfirmation.message =
                         "将扫描全盘的文件名和位置。大型磁盘可能需要较长时间，停止后仍会保留已完成的清单。"
                 scanConfirmation.open()
             }
         }
     }
 
-    Dialog {
+    FinderDialog {
         id: scanConfirmation
 
         property string actionKey: ""
-        property string description: ""
 
-        parent: Overlay.overlay
-        modal: true
-        width: Math.min(430, parent ? parent.width - 32 : 430)
-        anchors.centerIn: parent
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        closePolicy: Popup.CloseOnEscape
-
-        contentItem: Label {
-            text: scanConfirmation.description
-            wrapMode: Text.Wrap
-            font.pixelSize: 13
-            color: root.secondaryTextColor
-        }
+        preferredWidth: 440
+        symbolName: actionKey === "full" ? "internaldrive" : "folder.badge.gearshape"
+        primaryText: actionKey === "full" ? "开始扫描" : "开始分析"
+        accentColor: root.accentColor
 
         onAccepted: {
             if (actionKey === "full")

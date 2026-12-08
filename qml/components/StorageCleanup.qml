@@ -88,8 +88,10 @@ Item {
     }
 
     Component.onCompleted: {
-        if (manager)
+        if (manager) {
             manager.refreshDiskSpace()
+            manager.restoreAndRefresh()
+        }
     }
 
     onScanningChanged: {
@@ -782,112 +784,103 @@ Item {
         }
     }
 
-    Dialog {
+    FinderDialog {
         id: reviewDialog
         objectName: "storageReviewDialog"
         property var entries: []
         readonly property real totalBytes: entries.reduce((total, entry) => total + entry.bytes, 0)
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        width: Math.min(530, root.width - 32)
-        padding: 15
-        modal: true
-        closePolicy: Popup.CloseOnEscape
+        preferredWidth: 530
         title: "将选中文件移到废纸篓？"
-        onOpened: cancelReview.forceActiveFocus()
+        symbolName: "trash"
+        accentColor: root.accentColor
+        primaryText: "移到废纸篓"
+        primaryButtonObjectName: "storageTrashButton"
+        primaryEnabled: entries.length > 0 && !root.scanning && !root.cleaning
+        destructive: true
 
         contentItem: ColumnLayout {
-            spacing: 9
+            spacing: 12
 
             Label {
                 Layout.fillWidth: true
                 text: "共 " + reviewDialog.entries.length + " 项，文件大小合计 " + root.formatBytes(reviewDialog.totalBytes)
                       + "。清倒废纸篓后，可用空间通常才会增加。"
                 wrapMode: Text.Wrap
-                font.pixelSize: 12
+                font.pixelSize: 13
                 color: root.secondaryTextColor
             }
 
-            ListView {
+            Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(contentHeight, 204)
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                model: reviewDialog.entries
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                implicitHeight: Math.min(reviewList.contentHeight, 220) + 12
+                radius: 9
+                color: root.subtleColor
+                border.color: root.borderColor
 
-                delegate: ColumnLayout {
-                    id: reviewRow
-                    required property var modelData
-                    width: ListView.view.width - 12
-                    height: 38
-                    spacing: 2
+                ListView {
+                    id: reviewList
 
-                    Label {
-                        Layout.fillWidth: true
-                        text: reviewRow.modelData.name
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        font.pixelSize: 12
-                        color: root.primaryTextColor
-                    }
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: reviewDialog.entries
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                    DetailLabel {
-                        id: reviewPath
-                        Layout.fillWidth: true
-                        text: reviewRow.modelData.path
-                        elide: Text.ElideMiddle
-                        font.pixelSize: 11
-                        HoverHandler { id: reviewPathHover }
-                        ToolTip.visible: reviewPathHover.hovered && reviewPath.truncated
-                        ToolTip.delay: 450
-                        ToolTip.text: text
+                    delegate: Item {
+                        id: reviewRow
+                        required property var modelData
+                        width: ListView.view.width
+                        height: 42
+
+                        ColumnLayout {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.leftMargin: 6
+                            anchors.rightMargin: 12
+                            spacing: 2
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: reviewRow.modelData.name
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                font.pixelSize: 12
+                                font.weight: Font.Medium
+                                color: root.primaryTextColor
+                            }
+
+                            DetailLabel {
+                                id: reviewPath
+                                Layout.fillWidth: true
+                                text: reviewRow.modelData.path
+                                elide: Text.ElideMiddle
+                                font.pixelSize: 11
+                                HoverHandler { id: reviewPathHover }
+                                ToolTip.visible: reviewPathHover.hovered && reviewPath.truncated
+                                ToolTip.delay: 450
+                                ToolTip.text: text
+                            }
+                        }
                     }
                 }
-            }
-        }
-
-        footer: DialogButtonBox {
-            alignment: Qt.AlignRight
-
-            SettingsButton {
-                id: cancelReview
-                text: "取消"
-                accentColor: root.accentColor
-                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            }
-
-            SettingsButton {
-                objectName: "storageTrashButton"
-                text: "移到废纸篓"
-                destructive: true
-                enabled: reviewDialog.entries.length > 0 && !root.scanning && !root.cleaning
-                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
             }
         }
 
         onAccepted: root.manager.moveToTrash(entries.map(entry => entry.path))
     }
 
-    Dialog {
+    FinderDialog {
         id: failureDialog
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        width: Math.min(530, root.width - 32)
-        height: Math.min(315, root.height - 30)
-        padding: 15
-        modal: true
+        preferredWidth: 530
+        height: parent ? Math.min(350, parent.height - 40) : 350
         title: "未能移到废纸篓的文件"
-
-        footer: DialogButtonBox {
-            alignment: Qt.AlignRight
-
-            SettingsButton {
-                text: "关闭"
-                accentColor: root.accentColor
-                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-            }
-        }
+        symbolName: "exclamationmark.triangle"
+        symbolColor: dangerColor
+        accentColor: root.accentColor
+        primaryText: "关闭"
+        cancelText: ""
 
         contentItem: ListView {
             clip: true

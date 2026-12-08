@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(StellarFinder VERSION 0.1.1 LANGUAGES CXX OBJCXX)
+project(StellarFinder VERSION 0.1.2 LANGUAGES CXX OBJCXX)
 
 include(CTest)
 
@@ -20,6 +20,8 @@ qt_standard_project_setup(REQUIRES 6.11)
 
 qt_add_executable(StellarFinder
     main.cpp
+    src/applicationuninstaller.cpp
+    src/applicationuninstaller.h
     src/columnbrowsermodel.cpp
     src/filebrowsermodel.cpp
     src/fileiconprovider.cpp
@@ -44,6 +46,8 @@ qt_add_qml_module(StellarFinder
     QML_FILES
         qml/Main.qml
         qml/components/FinderBreadcrumbBar.qml
+        qml/components/FinderDialog.qml
+        qml/components/FinderDialogField.qml
         qml/components/FinderGalleryView.qml
         qml/components/FinderModeSwitcher.qml
         qml/components/FinderNavigationControl.qml
@@ -201,6 +205,9 @@ set_target_properties(StellarFinder PROPERTIES
     WIN32_EXECUTABLE TRUE
     MACOSX_BUNDLE_BUNDLE_NAME "StellarFinder"
     MACOSX_BUNDLE_ICON_FILE "StellarFinder.icns"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "xiexu.StellarFinder"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
 )
 
 include(GNUInstallDirs)

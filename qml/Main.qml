@@ -109,6 +109,8 @@ ApplicationWindow {
                                               && (smartSidebarSelection === "semanticSearch"
                                                   || smartSidebarSelection === "fileSearch")
     readonly property bool storageCleanupActive: smartModeActive && smartSidebarSelection === "storageCleanup"
+    readonly property bool smartSummaryNeeded: settingsPageActive ? settingsSelection === "smart"
+                                               : smartModeActive && !everythingSearchActive && !storageCleanupActive
     readonly property var activeStorageCleanupPage: storageCleanupActive && !settingsPageActive && workspaceLoader.item
                                                     ? workspaceLoader.item.storageCleanupPage || null : null
     readonly property bool storageCleanupCommandsEnabled: !!activeStorageCleanupPage
@@ -149,11 +151,12 @@ ApplicationWindow {
         if (smartModeActive)
             breadcrumbBar.cancelEditing()
 
-        if (smartModeActive && smartSidebarSelection !== "storageCleanup"
-                && smartSidebarSelection !== "everythingSearch" && appPreferences.autoStartSmartScan
-                && !smartIndexManager.scanning && !smartIndexManager.indexing
-                && !smartIndexManager.hasScanResults)
-            smartIndexManager.startScan(fileBrowser.currentPath)
+        maybeStartSmartScan()
+    }
+
+    onSmartSummaryNeededChanged: {
+        if (smartSummaryNeeded)
+            Qt.callLater(window.loadSmartSummary)
     }
 
     onViewModeChanged: {
@@ -184,6 +187,14 @@ ApplicationWindow {
         }
     }
 
+    Connections {
+        target: smartIndexManager
+
+        function onInitialSummaryReadyChanged() {
+            Qt.callLater(window.maybeStartSmartScan)
+        }
+    }
+
     Binding {
         target: columnBrowser
         property: "active"
@@ -194,6 +205,19 @@ ApplicationWindow {
         return mouse.button === Qt.RightButton
                || (Qt.platform.os === "osx" && mouse.button === Qt.LeftButton
                    && (mouse.modifiers & Qt.MetaModifier) !== 0)
+    }
+
+    function maybeStartSmartScan() {
+        if (smartModeActive && !settingsPageActive && !storageCleanupActive && !everythingSearchActive
+                && appPreferences.autoStartSmartScan
+                && smartIndexManager.initialSummaryReady && !smartIndexManager.scanning
+                && !smartIndexManager.indexing && !smartIndexManager.hasScanResults)
+            smartIndexManager.startScan(fileBrowser.currentPath)
+    }
+
+    function loadSmartSummary() {
+        if (smartSummaryNeeded)
+            smartIndexManager.loadInitialSummary()
     }
 
     function popupMenuAt(menu) {
@@ -273,6 +297,8 @@ ApplicationWindow {
             return "智能分析"
         case "about":
             return "关于"
+        case "uninstall":
+            return "软件卸载"
         default:
             return "常规"
         }
@@ -286,6 +312,8 @@ ApplicationWindow {
             return "配置本地分析行为、范围和索引数据位置。"
         case "about":
             return "查看当前应用版本、技术栈和本地数据位置。"
+        case "uninstall":
+            return "从这台 Mac 移除 StellarFinder。"
         default:
             return "配置启动模式、界面偏好和常用默认行为。"
         }
@@ -299,6 +327,8 @@ ApplicationWindow {
             return settingsSmartPage
         case "about":
             return settingsAboutPage
+        case "uninstall":
+            return settingsUninstallPage
         default:
             return settingsGeneralPage
         }
@@ -693,7 +723,7 @@ ApplicationWindow {
         if (!message || message.length === 0)
             return
 
-        operationErrorDialog.messageText = message
+        operationErrorDialog.message = message
         operationErrorDialog.open()
     }
 
@@ -1022,10 +1052,6 @@ ApplicationWindow {
         fileBrowser.sortAscending = appPreferences.sortAscending
         fileBrowser.showHiddenFiles = appPreferences.showHiddenFiles
         window.sidebarMode = appPreferences.startupSidebarMode === "smart" ? "smart" : "regular"
-        if (smartModeActive && appPreferences.autoStartSmartScan
-                && !smartIndexManager.scanning && !smartIndexManager.indexing
-                && !smartIndexManager.hasScanResults)
-            smartIndexManager.startScan(fileBrowser.currentPath)
         const availableWidth = Screen.desktopAvailableWidth || Screen.width
         const availableHeight = Screen.desktopAvailableHeight || Screen.height
         x = Math.max(0, Math.round((availableWidth - width) / 2))
@@ -1450,6 +1476,22 @@ ApplicationWindow {
             anchors.bottomMargin: 7
             spacing: 10
 
+            FinderToolButton {
+                id: settingsBackButton
+
+                Layout.preferredHeight: 32
+                symbolName: "chevron.backward"
+                fallbackSymbolName: "chevron.left"
+                iconSize: 13
+                iconWeight: "semibold"
+                normalColor: window.navigationTint
+                activeColor: window.navigationTint
+                showLabel: true
+                text: "返回"
+                Accessible.name: "退出设置并返回上一页"
+                onClicked: window.settingsPageActive = false
+            }
+
             Rectangle {
                 Layout.preferredWidth: 32
                 Layout.preferredHeight: 32
@@ -1491,11 +1533,6 @@ ApplicationWindow {
                         Layout.fillWidth: true
                     }
                 }
-            }
-
-            Button {
-                text: "返回"
-                onClicked: window.settingsPageActive = false
             }
         }
     }
@@ -1606,6 +1643,12 @@ ApplicationWindow {
             symbolName: "info.circle"
             settingsKey: "about"
         }
+        ListElement {
+            title: "软件卸载"
+            subtitle: "移到废纸篓"
+            symbolName: "trash"
+            settingsKey: "uninstall"
+        }
     }
 
     RowLayout {
@@ -1662,43 +1705,25 @@ ApplicationWindow {
             ColumnLayout {
                 anchors.fill: parent
                 anchors.topMargin: 8
-                anchors.bottomMargin: 0
-                spacing: 4
+                spacing: 6
 
-                Loader {
+                Item {
                     Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    sourceComponent: window.smartModeActive ? smartSidebarComponent : regularSidebarComponent
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 70
-                    radius: 0
-                    color: "transparent"
-                    border.color: "transparent"
-
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        height: 1
-                        color: window.separatorColor
-                    }
+                    implicitHeight: sidebarControls.implicitHeight
 
                     ColumnLayout {
+                        id: sidebarControls
                         anchors.fill: parent
                         anchors.leftMargin: 12
                         anchors.rightMargin: 12
-                        anchors.topMargin: 8
-                        anchors.bottomMargin: 8
-                        spacing: 6
+                        spacing: 4
 
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
 
                             Label {
+                                Layout.leftMargin: 6
                                 text: "目录模式"
                                 font.pixelSize: 11
                                 font.weight: Font.DemiBold
@@ -1847,6 +1872,20 @@ ApplicationWindow {
                             }
                         }
                     }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 12
+                    Layout.rightMargin: 12
+                    Layout.preferredHeight: Math.max(0.5, 1 / Screen.devicePixelRatio)
+                    color: window.separatorColor
+                }
+
+                Loader {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    sourceComponent: window.smartModeActive ? smartSidebarComponent : regularSidebarComponent
                 }
             }
         }
@@ -2035,20 +2074,18 @@ ApplicationWindow {
         }
     }
 
-    Dialog {
+    FinderDialog {
         id: renameDialog
 
         property string targetPath: ""
         property string originalName: ""
         property bool targetIsDirectory: false
 
-        modal: true
-        width: 368
-        padding: 18
         title: "重命名"
-        x: Math.round((window.width - width) / 2)
-        y: Math.round((window.height - height) / 2)
-        closePolicy: Popup.CloseOnEscape
+        symbolName: "pencil"
+        primaryText: "重命名"
+        initialFocusItem: renameField
+        primaryAction: () => submit()
 
         function submit() {
             if (window.runFileAction(fileBrowser.renameEntry(targetPath, renameField.text))) {
@@ -2058,7 +2095,6 @@ ApplicationWindow {
         }
 
         onOpened: {
-            renameField.forceActiveFocus()
             const extensionSeparator = originalName.lastIndexOf(".")
             if (!targetIsDirectory && extensionSeparator > 0)
                 renameField.select(0, extensionSeparator)
@@ -2074,40 +2110,31 @@ ApplicationWindow {
                 text: renameDialog.originalName.length > 0
                       ? "输入“" + renameDialog.originalName + "”的新名称。"
                       : "输入新的名称。"
+                textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: window.textSecondary
-                font.pixelSize: 12
+                font.pixelSize: 13
             }
 
-            TextField {
+            FinderDialogField {
                 id: renameField
                 Layout.fillWidth: true
-                font.pixelSize: 13
-                selectByMouse: true
+                placeholderText: "新名称"
                 onAccepted: renameDialog.submit()
             }
         }
-
-        footer: DialogButtonBox {
-            standardButtons: DialogButtonBox.Ok | DialogButtonBox.Cancel
-
-            onAccepted: renameDialog.submit()
-            onRejected: renameDialog.close()
-        }
     }
 
-    Dialog {
+    FinderDialog {
         id: newFolderDialog
 
         property string parentPath: ""
 
-        modal: true
-        width: 384
-        padding: 18
         title: "新建文件夹"
-        x: Math.round((window.width - width) / 2)
-        y: Math.round((window.height - height) / 2)
-        closePolicy: Popup.CloseOnEscape
+        symbolName: "folder.badge.plus"
+        primaryText: "创建"
+        initialFocusItem: newFolderField
+        primaryAction: () => submit()
 
         function submit() {
             if (window.runFileAction(fileBrowser.createFolder(parentPath, newFolderField.text))) {
@@ -2116,49 +2143,39 @@ ApplicationWindow {
             }
         }
 
-        onOpened: {
-            newFolderField.forceActiveFocus()
-            newFolderField.selectAll()
-        }
+        onOpened: newFolderField.selectAll()
 
         contentItem: ColumnLayout {
             spacing: 12
 
             Label {
                 Layout.fillWidth: true
-                text: "在当前目录中创建一个新的文件夹。"
+                text: newFolderDialog.parentPath
+                textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: window.textSecondary
-                font.pixelSize: 12
+                font.pixelSize: 13
             }
 
-            TextField {
+            FinderDialogField {
                 id: newFolderField
                 Layout.fillWidth: true
-                font.pixelSize: 13
-                selectByMouse: true
+                placeholderText: "文件夹名称"
                 onAccepted: newFolderDialog.submit()
             }
         }
-
-        footer: DialogButtonBox {
-            standardButtons: DialogButtonBox.Ok | DialogButtonBox.Cancel
-
-            onAccepted: newFolderDialog.submit()
-            onRejected: newFolderDialog.close()
-        }
     }
 
-    Dialog {
+    FinderDialog {
         id: goToFolderDialog
 
-        modal: true
-        width: 440
-        padding: 18
+        preferredWidth: 460
         title: "前往文件夹"
-        x: Math.round((window.width - width) / 2)
-        y: Math.round((window.height - height) / 2)
-        closePolicy: Popup.CloseOnEscape
+        symbolName: "arrow.right.circle"
+        primaryText: "前往"
+        primaryEnabled: goToFolderField.text.trim().length > 0
+        initialFocusItem: goToFolderField
+        primaryAction: () => submit()
 
         function submit() {
             const requestedPath = goToFolderField.text.trim()
@@ -2168,64 +2185,84 @@ ApplicationWindow {
                 close()
         }
 
-        onOpened: {
-            goToFolderField.forceActiveFocus()
-            goToFolderField.selectAll()
-        }
+        onOpened: goToFolderField.selectAll()
 
         contentItem: ColumnLayout {
             spacing: 12
 
             Label {
                 Layout.fillWidth: true
-                text: "输入完整路径；支持以 ~/ 开头的主目录路径。"
+                text: "输入完整路径，或用 ~/ 从主目录开始。"
                 wrapMode: Text.Wrap
                 color: window.textSecondary
-                font.pixelSize: 12
+                font.pixelSize: 13
             }
 
-            TextField {
+            FinderDialogField {
                 id: goToFolderField
                 Layout.fillWidth: true
                 font.family: "Menlo"
-                font.pixelSize: 13
-                selectByMouse: true
+                placeholderText: "~/"
+                Accessible.name: "文件夹路径"
                 onAccepted: goToFolderDialog.submit()
             }
         }
-
-        footer: DialogButtonBox {
-            standardButtons: DialogButtonBox.Open | DialogButtonBox.Cancel
-            onAccepted: goToFolderDialog.submit()
-            onRejected: goToFolderDialog.close()
-        }
     }
 
-    Dialog {
+    FinderDialog {
+        id: uninstallDialog
+
+        preferredWidth: 440
+        title: "确认卸载 StellarFinder？"
+        symbolName: "trash"
+        primaryText: "确认卸载"
+        destructive: true
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Label {
+                Layout.fillWidth: true
+                text: "确认后，当前应用会被移到废纸篓并退出。你的文件、应用设置和本地索引会保留。"
+                wrapMode: Text.Wrap
+                color: window.textSecondary
+                font.pixelSize: 13
+            }
+
+            Rectangle {
+                visible: uninstallPath.text.length > 0
+                Layout.fillWidth: true
+                implicitHeight: uninstallPath.implicitHeight + 18
+                radius: 8
+                color: window.subtleFill
+                border.color: window.separatorColor
+
+                Label {
+                    id: uninstallPath
+
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: 10
+                    text: applicationUninstaller.applicationPath
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    color: window.textSecondary
+                    font.pixelSize: 11
+                }
+            }
+        }
+
+        onAccepted: window.showOperationError(applicationUninstaller.uninstall())
+    }
+
+    FinderDialog {
         id: operationErrorDialog
 
-        property string messageText: ""
-
-        modal: true
-        width: 380
-        padding: 18
         title: "操作失败"
-        x: Math.round((window.width - width) / 2)
-        y: Math.round((window.height - height) / 2)
-        closePolicy: Popup.CloseOnEscape
-
-        contentItem: Label {
-            width: parent ? parent.width : undefined
-            text: operationErrorDialog.messageText
-            wrapMode: Text.Wrap
-            color: window.textPrimary
-            font.pixelSize: 13
-        }
-
-        footer: DialogButtonBox {
-            standardButtons: DialogButtonBox.Ok
-            onAccepted: operationErrorDialog.close()
-        }
+        symbolName: "exclamationmark.triangle"
+        symbolColor: dangerColor
+        cancelText: ""
     }
 
     Component {
@@ -2800,10 +2837,15 @@ ApplicationWindow {
                             model: settingsSidebarModel
                             spacing: 4
 
-                            delegate: Item {
+                            delegate: AbstractButton {
                                 id: settingsEntryDelegate
                                 width: ListView.view.width
                                 height: 38
+                                leftPadding: 12
+                                rightPadding: 12
+                                topPadding: 0
+                                bottomPadding: 0
+                                hoverEnabled: true
 
                                 required property string title
                                 required property string subtitle
@@ -2811,20 +2853,17 @@ ApplicationWindow {
                                 required property string settingsKey
 
                                 property bool active: window.settingsSelection === settingsKey
-                                property bool hovered: settingsEntryMouse.containsMouse
+                                text: title
+                                onClicked: window.settingsSelection = settingsKey
 
-                                Rectangle {
-                                    anchors.fill: parent
+                                background: Rectangle {
                                     radius: 7
-                                    color: active ? window.navigationSelectionFill
-                                                  : (hovered ? window.hoverColor : "transparent")
-                                    border.color: "transparent"
+                                    color: settingsEntryDelegate.active ? window.navigationSelectionFill
+                                           : (settingsEntryDelegate.hovered || settingsEntryDelegate.visualFocus)
+                                             ? window.hoverColor : "transparent"
                                 }
 
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 12
+                                contentItem: RowLayout {
                                     spacing: 9
 
                                     MacSymbolIcon {
@@ -2857,14 +2896,6 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                         }
                                     }
-                                }
-
-                                MouseArea {
-                                    id: settingsEntryMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.ArrowCursor
-                                    onClicked: window.settingsSelection = settingsKey
                                 }
                             }
 
@@ -3584,6 +3615,62 @@ ApplicationWindow {
                     text: "文件内容不会上传；索引和分析结果都保存在本机。"
                     font.pixelSize: 11
                     color: window.textTertiary
+                }
+            }
+        }
+    }
+
+    Component {
+        id: settingsUninstallPage
+
+        Item {
+            readonly property real contentWidth: Math.min((parent ? parent.width : 920) - 56, 760)
+            implicitHeight: uninstallSettingsColumn.implicitHeight + 48
+
+            ColumnLayout {
+                id: uninstallSettingsColumn
+                x: 28
+                y: 26
+                width: contentWidth
+                spacing: 16
+
+                Label {
+                    text: "软件卸载"
+                    font.pixelSize: 22
+                    font.weight: Font.DemiBold
+                    color: window.textPrimary
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: uninstallSettingsRow.implicitHeight + 32
+                    radius: 10
+                    color: window.surfaceFill
+                    border.color: window.surfaceBorder
+
+                    RowLayout {
+                        id: uninstallSettingsRow
+                        anchors.fill: parent
+                        anchors.margins: 16
+                        spacing: 16
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: applicationUninstaller.applicationPath.length > 0
+                                  ? "将当前应用移到废纸篓。"
+                                  : "请从 macOS 应用包打开 StellarFinder 后再卸载。"
+                            wrapMode: Text.Wrap
+                            color: window.textSecondary
+                            font.pixelSize: 13
+                        }
+
+                        SettingsButton {
+                            text: "卸载 StellarFinder…"
+                            destructive: true
+                            enabled: applicationUninstaller.applicationPath.length > 0
+                            onClicked: uninstallDialog.open()
+                        }
+                    }
                 }
             }
         }

@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 class QLockFile;
 
@@ -18,6 +19,7 @@ class SmartIndexManager : public QObject
     Q_OBJECT
     Q_PROPERTY(bool indexing READ indexing NOTIFY indexingChanged)
     Q_PROPERTY(bool scanning READ scanning NOTIFY scanningChanged)
+    Q_PROPERTY(bool initialSummaryReady READ initialSummaryReady NOTIFY initialSummaryReadyChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
     Q_PROPERTY(QString currentRootPath READ currentRootPath NOTIFY currentRootPathChanged)
     Q_PROPERTY(QString homeDirectory READ homeDirectory CONSTANT)
@@ -69,12 +71,16 @@ class SmartIndexManager : public QObject
     Q_PROPERTY(QVariantList graphRelatedItems READ graphRelatedItems NOTIFY graphChanged)
 
 public:
+    enum class InitialSummary { Immediate, OnDemand };
+
     explicit SmartIndexManager(QObject *parent = nullptr);
     explicit SmartIndexManager(const QString &databasePath, QObject *parent = nullptr);
+    SmartIndexManager(const QString &databasePath, InitialSummary initialSummary, QObject *parent = nullptr);
     ~SmartIndexManager() override;
 
     bool indexing() const;
     bool scanning() const;
+    bool initialSummaryReady() const;
     QString statusText() const;
     QString currentRootPath() const;
     QString homeDirectory() const;
@@ -132,6 +138,7 @@ public:
     Q_INVOKABLE void scanFileNames(const QString &rootPath);
     Q_INVOKABLE void startFullScan();
     Q_INVOKABLE void stopScan();
+    Q_INVOKABLE void loadInitialSummary();
     Q_INVOKABLE void refreshSummary();
     Q_INVOKABLE QString formatBytes(qint64 bytes) const;
     Q_INVOKABLE void searchSemantic(const QString &query);
@@ -147,6 +154,7 @@ public slots:
 signals:
     void indexingChanged();
     void scanningChanged();
+    void initialSummaryReadyChanged();
     void statusTextChanged();
     void currentRootPathChanged();
     void progressChanged();
@@ -165,6 +173,14 @@ private slots:
     void processNextScanBatch();
 
 private:
+    struct LastScanState {
+        QString rootPath;
+        int scannedDirectories;
+        int discoveredDirectories;
+        int scannedFiles;
+        int skippedDirectories;
+    };
+
     struct SummarySnapshot {
         int indexedFileCount = 0;
         int extractedTextFileCount = 0;
@@ -203,15 +219,18 @@ private:
     bool shouldExtractText(const QFileInfo &info) const;
     QString extractTextContent(const QFileInfo &info, QByteArray *rawData, bool *binaryLike) const;
     QString computeContentHash(const QFileInfo &info, const QByteArray &preferredData) const;
-    SummarySnapshot loadSummarySnapshot() const;
-    QVariantList loadTopDirectories() const;
-    QVariantList loadTopFileTypes() const;
-    QVariantList loadRecentRuns() const;
-    QVariantList loadCleanupCandidates() const;
-    QVariantList loadRecentFiles() const;
+    static SummarySnapshot loadSummarySnapshot(const QSqlDatabase &database);
+    static QVariantList loadTopDirectories(const QSqlDatabase &database);
+    static QVariantList loadTopFileTypes(const QSqlDatabase &database);
+    static QVariantList loadRecentRuns(const QSqlDatabase &database);
+    static QVariantList loadCleanupCandidates(const QSqlDatabase &database);
+    static QVariantList loadRecentFiles(const QSqlDatabase &database);
+    static std::optional<LastScanState> loadLastScanState(const QSqlDatabase &database);
+    void applyLastScanState(const LastScanState &state);
     void applySummarySnapshot(const SummarySnapshot &snapshot);
     void refreshSummaryData();
-    void restoreLastScanState();
+    void updateInitialStatus(bool databaseReady);
+    void setInitialSummaryReady();
     struct SemanticSearchResult {
         QVariantList rows;
         QString error;
@@ -290,6 +309,9 @@ private:
     QVariantList m_graphRelatedItems;
     bool m_indexing = false;
     bool m_scanning = false;
+    bool m_initialSummaryLoading = false;
+    bool m_initialSummaryReady = false;
     bool m_contentIndexingEnabled = false;
     bool m_runHadDatabaseError = false;
+    QThreadPool m_initialSummaryPool;
 };

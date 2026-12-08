@@ -90,6 +90,7 @@ class SmartIndexManagerTest : public QObject
 
 private slots:
     void initTestCase();
+    void restoresExistingSummaryOnDemand();
     void scanIndexesFilesAndExtractsSearchableText();
     void relationGraphUsesLocalFilesAndTypedLinks();
     void multiWordChineseQueryRanksCombinedMatchFirst();
@@ -108,6 +109,41 @@ void SmartIndexManagerTest::initTestCase()
     QVERIFY2(QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE")),
              qPrintable(QStringLiteral("QSQLITE 驱动不可用；当前驱动：%1")
                             .arg(QSqlDatabase::drivers().join(QStringLiteral(", ")))));
+}
+
+void SmartIndexManagerTest::restoresExistingSummaryOnDemand()
+{
+    QTemporaryDir temporaryDir;
+    QVERIFY(temporaryDir.isValid());
+    const QString rootPath = temporaryDir.filePath(QStringLiteral("fixture"));
+    QVERIFY(QDir().mkpath(rootPath));
+    const QString filePath = QDir(rootPath).filePath(QStringLiteral("observation.md"));
+    QVERIFY(writeTextFile(filePath, QStringLiteral("星河观测")));
+    const QString databasePath = temporaryDir.filePath(QStringLiteral("database/smart.sqlite"));
+
+    {
+        SmartIndexManager manager(databasePath, SmartIndexManager::InitialSummary::OnDemand);
+        QVERIFY(!QFileInfo::exists(databasePath));
+        manager.startScan(rootPath);
+        QTRY_VERIFY_WITH_TIMEOUT(!manager.scanning() && !manager.indexing(), 15000);
+        QCOMPARE(manager.indexedFileCount(), 1);
+    }
+
+    SmartIndexManager restored(databasePath, SmartIndexManager::InitialSummary::OnDemand);
+    QVERIFY(!restored.initialSummaryReady());
+    QVERIFY(!restored.hasScanResults());
+    QSignalSpy ready(&restored, &SmartIndexManager::initialSummaryReadyChanged);
+    restored.loadInitialSummary();
+    restored.loadInitialSummary();
+    QVERIFY(!restored.initialSummaryReady());
+    QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 1, 5000);
+    QVERIFY(restored.initialSummaryReady());
+    QVERIFY(restored.hasScanResults());
+    QCOMPARE(restored.scannedFileCount(), 1);
+    QCOMPARE(restored.indexedFileCount(), 1);
+    QCOMPARE(restored.recentFiles().size(), 1);
+    QCOMPARE(restored.recentFiles().constFirst().toMap().value(QStringLiteral("path")).toString(),
+             filePath);
 }
 
 void SmartIndexManagerTest::scanIndexesFilesAndExtractsSearchableText()
